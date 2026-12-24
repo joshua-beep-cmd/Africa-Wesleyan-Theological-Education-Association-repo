@@ -63,24 +63,22 @@ export default function LoginPage({
       </div>
 
       <div className="emis-card w-full max-w-md p-8 shadow-xl">
-        <div className="mb-6 flex items-center gap-3">
-          <div
-            className="flex h-11 w-11 items-center justify-center rounded-2xl text-sm font-bold"
-            style={{
-              backgroundColor: 'var(--accent)',
-              color: 'var(--accent-contrast)',
-            }}
+        <div className="mb-6 flex flex-col items-center text-center">
+          <img
+            src="/wesleyan-logo.jpeg"
+            alt="African Wesleyan Theological Education Association"
+            className="mb-3 h-14 w-14 rounded-2xl border bg-white object-contain p-1.5"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          />
+          <h1
+            className="text-lg font-bold leading-snug tracking-tight"
+            style={{ color: 'var(--text-primary)' }}
           >
-            SE
-          </div>
-          <div>
-            <h1 className="text-xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              School EMIS
-            </h1>
-            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              Sign in with your staff account
-            </p>
-          </div>
+            African Wesleyan Theological Education Association
+          </h1>
+          <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+            Sign in with your staff account
+          </p>
         </div>
 
         {error && <div className="emis-alert-error mb-4">{error}</div>}
