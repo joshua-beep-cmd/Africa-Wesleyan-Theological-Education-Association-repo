@@ -141,3 +141,14 @@ export function ArrowUpRightIcon({ className }: IconProps) {
     </svg>
   )
 }
+
+export function UserCogIcon({ className }: IconProps) {
+  return (
+    <svg {...base(className)}>
+      <circle cx="9" cy="8" r="3" />
+      <path d="M3 20a6 6 0 0 1 11.4-2.6" />
+      <circle cx="18" cy="17" r="2.2" />
+      <path d="M18 13.5v1.3M18 19.2v1.3M14.5 17h1.3M20.2 17h1.3" />
+    </svg>
+  )
+}

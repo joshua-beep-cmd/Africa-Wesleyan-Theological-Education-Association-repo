@@ -12,6 +12,7 @@ import {
   RefreshIcon,
   ShieldUserIcon,
   SunIcon,
+  UserCogIcon,
   UsersIcon,
 } from './components/Icons'
 import Tooltip from './components/Tooltip'
@@ -22,6 +23,7 @@ import ProgrammesPage from './pages/ProgrammesPage'
 import LeadersPage from './pages/LeadersPage'
 import AccreditationsPage from './pages/AccreditationsPage'
 import TeachersPage from './pages/TeachersPage'
+import UsersPage from './pages/UsersPage'
 
 const NAV_ITEMS: Array<{
   id: NavSection
@@ -138,6 +140,10 @@ export default function App() {
   }
 
   const userInitial = (session.user.email ?? 'U').charAt(0).toUpperCase()
+  const visibleNavItems =
+  role === 'admin'
+    ? [...NAV_ITEMS, { id: 'users' as NavSection, label: 'Users & Roles', icon: UserCogIcon }]
+    : NAV_ITEMS
 
   return (
     <div className="min-h-screen p-3 sm:p-5" style={{ backgroundColor: 'var(--bg-frame)' }}>
@@ -171,7 +177,7 @@ export default function App() {
             </Tooltip>
 
             <nav aria-label="Primary navigation" className="flex flex-col items-center gap-2">
-              {NAV_ITEMS.map((item) => {
+              {visibleNavItems.map((item) => {
                 const Icon = item.icon
                 const isActive = activeNav === item.id
                 return (
@@ -329,6 +335,12 @@ export default function App() {
           {activeNav === 'leaders' && <LeadersPage key={refreshKey} role={role} />}
           {activeNav === 'accreditations' && <AccreditationsPage key={refreshKey} role={role} />}
           {activeNav === 'teachers' && <TeachersPage key={refreshKey} role={role} />}
+          {activeNav === 'users' && role === 'admin' && (
+  <UsersPage key={refreshKey} currentUserId={session.user.id} />
+)}
+{activeNav === 'users' && role !== 'admin' && (
+  <OverviewPage key={refreshKey} role={role} onNavigate={setActiveNav} />
+)}
         </main>
       </div>
     </div>

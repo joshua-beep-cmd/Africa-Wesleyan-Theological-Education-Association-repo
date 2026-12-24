@@ -7,7 +7,15 @@ export type NavSection =
   | 'leaders'
   | 'accreditations'
   | 'teachers'
+  | 'users'
 
+export type AppRole = 'admin' | 'editor' | 'viewer'
+
+export const APP_ROLE_LABELS: Record<AppRole, string> = {
+  admin: 'Admin',
+  editor: 'Editor',
+  viewer: 'Viewer',
+}
 export type ThemeMode = 'light' | 'dark'
 
 export type LeaderRole =
