@@ -7,6 +7,7 @@ export type NavSection =
   | 'leaders'
   | 'accreditations'
   | 'teachers'
+  | 'students'
   | 'users'
 
 export type AppRole = 'admin' | 'editor' | 'viewer'
@@ -16,6 +17,7 @@ export const APP_ROLE_LABELS: Record<AppRole, string> = {
   editor: 'Editor',
   viewer: 'Viewer',
 }
+
 export type ThemeMode = 'light' | 'dark'
 
 export type LeaderRole =
@@ -52,6 +54,7 @@ export type Institution = {
   official_phone: string | null
   email: string | null
   po_box: string | null
+  logo_path?: string | null
 }
 
 export type InstitutionOption = {
@@ -73,6 +76,34 @@ export type PersonRow = {
   email: string | null
   phone: string | null
   photo_path?: string | null
+}
+
+export type CourseRow = {
+  course_id: string
+  institution_id: string
+  code: string
+  name: string
+}
+
+export type ProgrammeCourseRow = {
+  programme_id: string
+  course_id: string
+  institution_id: string
+  semester: number
+  courses?: CourseRow | CourseRow[] | null
+}
+
+export type InstitutionAnnualStat = {
+  stat_id: string
+  institution_id: string
+  academic_year: number
+  male_students: number
+  female_students: number
+  total_students: number
+  male_graduates: number
+  female_graduates: number
+  total_graduates: number
+  institutions?: { name: string; country: string } | { name: string; country: string }[] | null
 }
 
 export function unwrapOne<T>(val: T | T[] | null | undefined): T | null {
@@ -105,7 +136,8 @@ export function validatePhotoFile(file: File): string | null {
   return null
 }
 
-export async function createSignedPhotoMap(
+async function createSignedStorageMap(
+  bucket: string,
   paths: Array<string | null | undefined>
 ): Promise<Record<string, string>> {
   const uniquePaths = Array.from(
@@ -114,7 +146,7 @@ export async function createSignedPhotoMap(
   if (uniquePaths.length === 0) return {}
 
   const { data, error } = await supabase.storage
-    .from('leader-photos')
+    .from(bucket)
     .createSignedUrls(uniquePaths, 3600)
 
   if (error || !data) return {}
@@ -128,7 +160,24 @@ export async function createSignedPhotoMap(
   return map
 }
 
+export function createSignedPhotoMap(
+  paths: Array<string | null | undefined>
+): Promise<Record<string, string>> {
+  return createSignedStorageMap('leader-photos', paths)
+}
+
+export function createSignedLogoMap(
+  paths: Array<string | null | undefined>
+): Promise<Record<string, string>> {
+  return createSignedStorageMap('institution-logos', paths)
+}
+
 export function isMissingPhotoColumnError(message: string | undefined): boolean {
   if (!message) return false
   return message.includes('photo_path') && message.toLowerCase().includes('does not exist')
+}
+
+export function isMissingLogoColumnError(message: string | undefined): boolean {
+  if (!message) return false
+  return message.includes('logo_path') && message.toLowerCase().includes('does not exist')
 }

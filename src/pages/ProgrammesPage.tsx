@@ -1,9 +1,15 @@
 import { useEffect, useMemo, useState, type SyntheticEvent } from 'react'
 import { supabase } from '../lib/supabase'
 import { unwrapOne, type InstitutionOption } from '../lib/types'
-import { CloseIcon, PlusIcon } from '../components/Icons'
+import { ArrowUpRightIcon, CloseIcon, PlusIcon } from '../components/Icons'
 
-type Programme = {
+type JoinedInstitution = {
+  institution_id: string
+  name: string
+  country: string
+}
+
+type ProgrammeRow = {
   programme_id: string
   institution_id: string
   name: string
@@ -11,8 +17,8 @@ type Programme = {
   duration_months: number | null
   tuition_fee: number | null
   currency_code: string | null
-  min_teaching_qualification: string | null
-  institutions: { name: string; country: string } | { name: string; country: string }[] | null
+  last_revised_on?: string | null
+  institutions: JoinedInstitution | JoinedInstitution[] | null
 }
 
 type FormState = {
@@ -22,7 +28,7 @@ type FormState = {
   duration_months: string
   tuition_fee: string
   currency_code: string
-  min_teaching_qualification: string
+  last_revised_on: string
 }
 
 const emptyForm: FormState = {
@@ -32,77 +38,160 @@ const emptyForm: FormState = {
   duration_months: '',
   tuition_fee: '',
   currency_code: '',
-  min_teaching_qualification: '',
+  last_revised_on: '',
 }
 
-export default function ProgrammesPage({ role }: { role: string | null }) {
-  const canEdit = role === 'admin' || role === 'editor'
+function isMissingRelationError(message: string | undefined): boolean {
+  if (!message) return false
+  const lower = message.toLowerCase()
+  return lower.includes('does not exist') || lower.includes('could not find the table')
+}
+
+function isMissingLastRevisedColumnError(message: string | undefined): boolean {
+  if (!message) return false
+  const lower = message.toLowerCase()
+  return (
+    lower.includes('last_revised_on') &&
+    (lower.includes('does not exist') ||
+      lower.includes('schema cache') ||
+      lower.includes('could not find'))
+  )
+}
+
+function formatRevisionDate(isoDate: string | null | undefined): string | null {
+  if (!isoDate) return null
+  const parts = isoDate.split('-').map(Number)
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return isoDate
+  const [year, month, day] = parts
+  const date = new Date(year, month - 1, day)
+  if (Number.isNaN(date.getTime())) return isoDate
+  return date.toLocaleDateString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  })
+}
+
+async function fetchProgrammesData(): Promise<{
+  programmes: ProgrammeRow[]
+  institutions: InstitutionOption[]
+  courseCounts: Record<string, number>
+  coursesTableMissing: boolean
+  lastRevisedColumnMissing: boolean
+  errorMessage: string | null
+}> {
+  const [progWithRevRes, instRes, pcRes] = await Promise.all([
+    supabase
+      .from('programmes')
+      .select(
+        'programme_id, institution_id, name, qualification, duration_months, tuition_fee, currency_code, last_revised_on, institutions(institution_id, name, country)'
+      )
+      .order('name', { ascending: true }),
+    supabase
+      .from('institutions')
+      .select('institution_id, name, country')
+      .order('name', { ascending: true }),
+    supabase.from('programme_courses').select('programme_id'),
+  ])
+
+  let lastRevisedColumnMissing = false
+  let programmes: ProgrammeRow[]
+  let progError: string | null
+
+  if (progWithRevRes.error && isMissingLastRevisedColumnError(progWithRevRes.error.message)) {
+    lastRevisedColumnMissing = true
+    const fallback = await supabase
+      .from('programmes')
+      .select(
+        'programme_id, institution_id, name, qualification, duration_months, tuition_fee, currency_code, institutions(institution_id, name, country)'
+      )
+      .order('name', { ascending: true })
+    programmes = (fallback.data as ProgrammeRow[]) ?? []
+    progError = fallback.error?.message ?? null
+  } else {
+    programmes = (progWithRevRes.data as ProgrammeRow[]) ?? []
+    progError = progWithRevRes.error?.message ?? null
+  }
+
+  const coursesTableMissing = Boolean(pcRes.error && isMissingRelationError(pcRes.error.message))
+  const courseCounts: Record<string, number> = {}
+  if (!pcRes.error && pcRes.data) {
+    for (const row of pcRes.data) {
+      courseCounts[row.programme_id] = (courseCounts[row.programme_id] ?? 0) + 1
+    }
+  }
+
+  return {
+    programmes,
+    institutions: (instRes.data as InstitutionOption[]) ?? [],
+    courseCounts,
+    coursesTableMissing,
+    lastRevisedColumnMissing,
+    errorMessage: progError ?? instRes.error?.message ?? null,
+  }
+}
+
+export default function ProgrammesPage({
+  role,
+  onOpenProgramme,
+}: {
+  role: string | null
+  onOpenProgramme: (programmeId: string) => void
+}) {
+  const canEdit = role === 'admin'
   const canDelete = role === 'admin'
 
-  const [programmes, setProgrammes] = useState<Programme[]>([])
+  const [programmes, setProgrammes] = useState<ProgrammeRow[]>([])
   const [institutions, setInstitutions] = useState<InstitutionOption[]>([])
+  const [courseCounts, setCourseCounts] = useState<Record<string, number>>({})
+  const [coursesTableMissing, setCoursesTableMissing] = useState(false)
+  const [lastRevisedColumnMissing, setLastRevisedColumnMissing] = useState(false)
+
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [institutionFilter, setInstitutionFilter] = useState('all')
 
   const [modalOpen, setModalOpen] = useState(false)
+  const [editing, setEditing] = useState<ProgrammeRow | null>(null)
   const [form, setForm] = useState<FormState>(emptyForm)
-  const [editingId, setEditingId] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
   async function loadData() {
     setLoading(true)
     setError(null)
-    const [instRes, progRes] = await Promise.all([
-      supabase
-        .from('institutions')
-        .select('institution_id, name, country')
-        .order('name', { ascending: true }),
-      supabase
-        .from('programmes')
-        .select(
-          'programme_id, institution_id, name, qualification, duration_months, tuition_fee, currency_code, min_teaching_qualification, institutions(name, country)'
-        )
-        .order('name', { ascending: true }),
-    ])
-
-    if (instRes.error || progRes.error) {
-      setError(instRes.error?.message ?? progRes.error?.message ?? 'Failed to load programmes.')
+    const result = await fetchProgrammesData()
+    if (result.errorMessage) {
+      setError(result.errorMessage)
       setLoading(false)
       return
     }
-    setInstitutions(instRes.data ?? [])
-    setProgrammes((progRes.data as Programme[]) ?? [])
+    setProgrammes(result.programmes)
+    setInstitutions(result.institutions)
+    setCourseCounts(result.courseCounts)
+    setCoursesTableMissing(result.coursesTableMissing)
+    setLastRevisedColumnMissing(result.lastRevisedColumnMissing)
     setLoading(false)
   }
 
   useEffect(() => {
     let active = true
-    async function fetchInitial() {
-      const [instRes, progRes] = await Promise.all([
-        supabase
-          .from('institutions')
-          .select('institution_id, name, country')
-          .order('name', { ascending: true }),
-        supabase
-          .from('programmes')
-          .select(
-            'programme_id, institution_id, name, qualification, duration_months, tuition_fee, currency_code, min_teaching_qualification, institutions(name, country)'
-          )
-          .order('name', { ascending: true }),
-      ])
+    async function init() {
+      const result = await fetchProgrammesData()
       if (!active) return
-      if (instRes.error || progRes.error) {
-        setError(instRes.error?.message ?? progRes.error?.message ?? 'Failed to load programmes.')
+      if (result.errorMessage) {
+        setError(result.errorMessage)
         setLoading(false)
         return
       }
-      setInstitutions(instRes.data ?? [])
-      setProgrammes((progRes.data as Programme[]) ?? [])
+      setProgrammes(result.programmes)
+      setInstitutions(result.institutions)
+      setCourseCounts(result.courseCounts)
+      setCoursesTableMissing(result.coursesTableMissing)
+      setLastRevisedColumnMissing(result.lastRevisedColumnMissing)
       setLoading(false)
     }
-    fetchInitial()
+    init()
     return () => {
       active = false
     }
@@ -113,7 +202,7 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         setModalOpen(false)
-        setEditingId(null)
+        setEditing(null)
         setForm(emptyForm)
       }
     }
@@ -123,39 +212,47 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return programmes.filter((p) => {
-      if (institutionFilter !== 'all' && p.institution_id !== institutionFilter) return false
+    return programmes.filter((prog) => {
+      if (institutionFilter !== 'all' && prog.institution_id !== institutionFilter) {
+        return false
+      }
       if (!q) return true
-      const instName = unwrapOne(p.institutions)?.name ?? ''
+      const inst = unwrapOne(prog.institutions)
       return (
-        p.name.toLowerCase().includes(q) ||
-        (p.qualification ?? '').toLowerCase().includes(q) ||
-        instName.toLowerCase().includes(q)
+        prog.name.toLowerCase().includes(q) ||
+        (prog.qualification ?? '').toLowerCase().includes(q) ||
+        (inst?.name ?? '').toLowerCase().includes(q) ||
+        (inst?.country ?? '').toLowerCase().includes(q)
       )
     })
   }, [programmes, search, institutionFilter])
+
+  const editingHasCourses = editing ? (courseCounts[editing.programme_id] ?? 0) > 0 : false
 
   function handleChange(field: keyof FormState, value: string) {
     setForm((prev) => ({ ...prev, [field]: value }))
   }
 
   function openNewModal() {
-    setEditingId(null)
-    setForm({ ...emptyForm, institution_id: institutions[0]?.institution_id ?? '' })
+    setEditing(null)
+    setForm({
+      ...emptyForm,
+      institution_id: institutionFilter !== 'all' ? institutionFilter : '',
+    })
     setError(null)
     setModalOpen(true)
   }
 
-  function startEdit(prog: Programme) {
-    setEditingId(prog.programme_id)
+  function startEdit(prog: ProgrammeRow) {
+    setEditing(prog)
     setForm({
       institution_id: prog.institution_id,
       name: prog.name,
       qualification: prog.qualification ?? '',
-      duration_months: prog.duration_months ? String(prog.duration_months) : '',
+      duration_months: prog.duration_months !== null ? String(prog.duration_months) : '',
       tuition_fee: prog.tuition_fee !== null ? String(prog.tuition_fee) : '',
       currency_code: prog.currency_code ?? '',
-      min_teaching_qualification: prog.min_teaching_qualification ?? '',
+      last_revised_on: prog.last_revised_on ?? '',
     })
     setError(null)
     setModalOpen(true)
@@ -163,54 +260,95 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
 
   function closeModal() {
     setModalOpen(false)
-    setEditingId(null)
+    setEditing(null)
     setForm(emptyForm)
   }
 
   async function handleSubmit(e: SyntheticEvent<HTMLFormElement>) {
     e.preventDefault()
-    setError(null)
+    if (!form.institution_id || !form.name.trim()) {
+      setError('Institution and programme name are required.')
+      return
+    }
 
-    const feeRaw = form.tuition_fee.trim()
-    const currencyRaw = form.currency_code.trim().toUpperCase()
-    const durationRaw = form.duration_months.trim()
+    let durationMonths: number | null = null
+    if (form.duration_months.trim() !== '') {
+      const parsedDuration = Number(form.duration_months.trim())
+      if (!Number.isInteger(parsedDuration) || parsedDuration < 1) {
+        setError('Duration must be a whole number of months (1 or greater).')
+        return
+      }
+      durationMonths = parsedDuration
+    }
 
-    if ((feeRaw === '') !== (currencyRaw === '')) {
-      setError('Enter both Tuition Fee and Currency Code (e.g. KES or USD), or leave both blank.')
-      return
+    let tuitionFee: number | null = null
+    const currencyCode = form.currency_code.trim().toUpperCase() || null
+    if (form.tuition_fee.trim() !== '') {
+      const parsedFee = Number(form.tuition_fee.trim())
+      if (!Number.isFinite(parsedFee) || parsedFee < 0) {
+        setError('Tuition fee must be a valid non-negative number.')
+        return
+      }
+      if (!currencyCode) {
+        setError('Please enter a currency code (e.g. USD, KES) when setting a tuition fee.')
+        return
+      }
+      tuitionFee = parsedFee
     }
-    if (currencyRaw && !/^[A-Z]{3}$/.test(currencyRaw)) {
-      setError('Currency code must be exactly 3 letters (e.g. KES, USD, EUR).')
-      return
-    }
-    if (durationRaw && (!Number.isInteger(Number(durationRaw)) || Number(durationRaw) < 1)) {
-      setError('Duration must be a positive whole number of months.')
-      return
-    }
-    if (feeRaw && Number(feeRaw) < 0) {
-      setError('Tuition fee cannot be negative.')
-      return
+
+    const revisedOn = form.last_revised_on.trim() || null
+    if (!lastRevisedColumnMissing && revisedOn) {
+      if (
+        !/^\d{4}-\d{2}-\d{2}$/.test(revisedOn) ||
+        revisedOn < '1900-01-01' ||
+        revisedOn > '2100-12-31'
+      ) {
+        setError('Last revised date must be a valid date between 1900-01-01 and 2100-12-31.')
+        return
+      }
     }
 
     setSaving(true)
-    const payload = {
+    setError(null)
+
+    const payload: {
+      institution_id: string
+      name: string
+      qualification: string | null
+      duration_months: number | null
+      tuition_fee: number | null
+      currency_code: string | null
+      last_revised_on?: string | null
+    } = {
       institution_id: form.institution_id,
       name: form.name.trim(),
       qualification: form.qualification.trim() || null,
-      duration_months: durationRaw ? Number(durationRaw) : null,
-      tuition_fee: feeRaw ? Number(feeRaw) : null,
-      currency_code: currencyRaw || null,
-      min_teaching_qualification: form.min_teaching_qualification.trim() || null,
+      duration_months: durationMonths,
+      tuition_fee: tuitionFee,
+      currency_code: currencyCode,
     }
 
-    const { error } = editingId
-      ? await supabase.from('programmes').update(payload).eq('programme_id', editingId)
-      : await supabase.from('programmes').insert(payload)
+    if (!lastRevisedColumnMissing) {
+      payload.last_revised_on = revisedOn
+    }
 
-    if (error) {
-      setError(error.message)
-      setSaving(false)
-      return
+    if (editing) {
+      const { error: updErr } = await supabase
+        .from('programmes')
+        .update(payload)
+        .eq('programme_id', editing.programme_id)
+      if (updErr) {
+        setError(updErr.message)
+        setSaving(false)
+        return
+      }
+    } else {
+      const { error: insErr } = await supabase.from('programmes').insert(payload)
+      if (insErr) {
+        setError(insErr.message)
+        setSaving(false)
+        return
+      }
     }
 
     setSaving(false)
@@ -218,12 +356,21 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
     await loadData()
   }
 
-  async function handleDelete(id: string, name: string) {
-    if (!window.confirm(`Delete programme "${name}"?`)) return
+  async function handleDelete(prog: ProgrammeRow) {
+    if (
+      !window.confirm(
+        `Delete "${prog.name}"? This removes its course links from this programme. Courses remain in the institution's shared catalog.`
+      )
+    ) {
+      return
+    }
     setError(null)
-    const { error } = await supabase.from('programmes').delete().eq('programme_id', id)
-    if (error) {
-      setError(error.message)
+    const { error: delErr } = await supabase
+      .from('programmes')
+      .delete()
+      .eq('programme_id', prog.programme_id)
+    if (delErr) {
+      setError(delErr.message)
       return
     }
     await loadData()
@@ -237,16 +384,17 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
             Academic Programmes
           </h2>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            {programmes.length} courses across {institutions.length} institutions
+            {programmes.length} {programmes.length === 1 ? 'programme' : 'programmes'} across{' '}
+            {institutions.length} {institutions.length === 1 ? 'institution' : 'institutions'} ·
+            Click a programme to view and manage its courses
           </p>
         </div>
-
         {canEdit && (
           <button
             type="button"
             onClick={openNewModal}
             disabled={institutions.length === 0}
-            className="emis-btn-primary"
+            className="emis-btn-primary disabled:cursor-not-allowed disabled:opacity-50"
           >
             <PlusIcon className="h-4 w-4" />
             Add Programme
@@ -254,12 +402,27 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
         )}
       </div>
 
+      {coursesTableMissing && (
+        <div className="emis-alert-info">
+          Course counts and course management are paused until you run{' '}
+          <strong>004_institution_logos_courses_students.sql</strong> in your Supabase SQL Editor.
+        </div>
+      )}
+
+      {lastRevisedColumnMissing && (
+        <div className="emis-alert-info">
+          Programme revision dates are paused until you run{' '}
+          <strong>005_programme_last_revised.sql</strong> in your Supabase SQL Editor. Everything
+          else works normally.
+        </div>
+      )}
+
       {error && !modalOpen && <div className="emis-alert-error">{error}</div>}
 
       <div className="emis-card overflow-hidden p-5">
         <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <span className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-            Catalog{' '}
+            Showing{' '}
             <span
               className="ml-1 rounded-full px-2 py-0.5 text-xs"
               style={{ backgroundColor: 'var(--badge-bg)', color: 'var(--badge-text)' }}
@@ -272,12 +435,12 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
             <select
               value={institutionFilter}
               onChange={(e) => setInstitutionFilter(e.target.value)}
-              className="emis-input py-1.5 text-xs sm:w-52"
+              className="emis-input py-1.5 text-xs sm:w-56"
             >
               <option value="all">All Institutions</option>
               {institutions.map((inst) => (
                 <option key={inst.institution_id} value={inst.institution_id}>
-                  {inst.name}
+                  {inst.name} ({inst.country})
                 </option>
               ))}
             </select>
@@ -285,7 +448,7 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search programme or award..."
+              placeholder="Search programme, qualification..."
               className="emis-input py-1.5 text-xs sm:w-64"
             />
           </div>
@@ -297,9 +460,9 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
           </p>
         ) : filtered.length === 0 ? (
           <p className="py-10 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
-            {institutions.length === 0
-              ? 'Add an institution in Directory first before creating programmes.'
-              : 'No programmes match your current filters.'}
+            {programmes.length === 0
+              ? 'No programmes recorded yet. Add an institution first, then click "Add Programme".'
+              : 'No programmes match your current filter.'}
           </p>
         ) : (
           <div className="overflow-x-auto">
@@ -311,8 +474,10 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
                 <tr>
                   <th className="rounded-l-xl px-4 py-2.5 font-semibold">Programme</th>
                   <th className="px-4 py-2.5 font-semibold">Institution</th>
+                  <th className="px-4 py-2.5 font-semibold">Courses</th>
                   <th className="px-4 py-2.5 font-semibold">Duration</th>
-                  <th className="px-4 py-2.5 font-semibold">Tuition</th>
+                  <th className="px-4 py-2.5 font-semibold whitespace-nowrap">Last Revised</th>
+                  <th className="px-4 py-2.5 text-right font-semibold">Tuition</th>
                   {(canEdit || canDelete) && (
                     <th className="rounded-r-xl px-4 py-2.5 text-right font-semibold">Actions</th>
                   )}
@@ -321,10 +486,13 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
               <tbody>
                 {filtered.map((prog) => {
                   const inst = unwrapOne(prog.institutions)
+                  const count = courseCounts[prog.programme_id] ?? 0
+                  const revisedLabel = formatRevisionDate(prog.last_revised_on)
                   return (
                     <tr
                       key={prog.programme_id}
-                      className="border-b transition last:border-b-0"
+                      onClick={() => onOpenProgramme(prog.programme_id)}
+                      className="cursor-pointer border-b transition last:border-b-0"
                       style={{ borderColor: 'var(--border-subtle)' }}
                       onMouseEnter={(e) =>
                         (e.currentTarget.style.backgroundColor = 'var(--bg-table-hover)')
@@ -332,21 +500,55 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
                       onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
                     >
                       <td className="px-4 py-3.5">
-                        <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                          {prog.name}
-                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              onOpenProgramme(prog.programme_id)
+                            }}
+                            className="cursor-pointer text-left font-semibold hover:underline focus:underline focus:outline-none"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            {prog.name}
+                          </button>
+                          <ArrowUpRightIcon className="h-3.5 w-3.5 shrink-0 text-blue-500" />
+                        </div>
                         <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                           {prog.qualification ?? 'Qualification not set'}
                         </p>
                       </td>
-                      <td className="px-4 py-3.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                        {inst?.name ?? '—'}
+                      <td className="px-4 py-3.5">
+                        <p className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                          {inst?.name ?? '—'}
+                        </p>
+                        {inst?.country && (
+                          <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            {inst.country}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <span
+                          className="inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold"
+                          style={{ backgroundColor: 'var(--badge-bg)', color: 'var(--badge-text)' }}
+                        >
+                          {coursesTableMissing
+                            ? '—'
+                            : `${count} ${count === 1 ? 'course' : 'courses'}`}
+                        </span>
                       </td>
                       <td className="px-4 py-3.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
                         {prog.duration_months ? `${prog.duration_months} months` : '—'}
                       </td>
                       <td
-                        className="px-4 py-3.5 text-xs font-semibold"
+                        className="px-4 py-3.5 text-xs whitespace-nowrap"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        {revisedLabel ?? '—'}
+                      </td>
+                      <td
+                        className="px-4 py-3.5 text-right text-xs font-semibold whitespace-nowrap"
                         style={{ color: 'var(--text-primary)' }}
                       >
                         {prog.tuition_fee !== null && prog.currency_code
@@ -359,7 +561,10 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
                             {canEdit && (
                               <button
                                 type="button"
-                                onClick={() => startEdit(prog)}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  startEdit(prog)
+                                }}
                                 className="emis-btn-secondary py-1 text-xs"
                               >
                                 Edit
@@ -368,7 +573,10 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
                             {canDelete && (
                               <button
                                 type="button"
-                                onClick={() => handleDelete(prog.programme_id, prog.name)}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  handleDelete(prog)
+                                }}
                                 className="emis-btn-danger"
                               >
                                 Delete
@@ -396,7 +604,7 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
           aria-labelledby="prog-modal-title"
         >
           <div
-            className="emis-card max-h-[90vh] w-full max-w-lg overflow-y-auto shadow-2xl"
+            className="emis-card max-h-[92vh] w-full max-w-lg overflow-y-auto shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div
@@ -408,7 +616,7 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
                 className="text-lg font-semibold"
                 style={{ color: 'var(--text-primary)' }}
               >
-                {editingId ? 'Edit Programme' : 'Add Programme'}
+                {editing ? 'Edit Programme' : 'Add Programme'}
               </h3>
               <button
                 type="button"
@@ -433,16 +641,24 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
                   </label>
                   <select
                     required
+                    disabled={editingHasCourses}
                     value={form.institution_id}
                     onChange={(e) => handleChange('institution_id', e.target.value)}
-                    className="emis-input"
+                    className="emis-input disabled:cursor-not-allowed disabled:opacity-60"
                   >
+                    <option value="">Select institution...</option>
                     {institutions.map((inst) => (
                       <option key={inst.institution_id} value={inst.institution_id}>
                         {inst.name} ({inst.country})
                       </option>
                     ))}
                   </select>
+                  {editingHasCourses && (
+                    <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      Unlink all courses from this programme before moving it to another
+                      institution.
+                    </p>
+                  )}
                 </div>
 
                 <div className="sm:col-span-2">
@@ -461,17 +677,17 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
                   />
                 </div>
 
-                <div>
+                <div className="sm:col-span-2">
                   <label
                     className="mb-1.5 block text-xs font-semibold"
                     style={{ color: 'var(--text-secondary)' }}
                   >
-                    Qualification Awarded
+                    Qualification
                   </label>
                   <input
                     value={form.qualification}
                     onChange={(e) => handleChange('qualification', e.target.value)}
-                    placeholder="e.g. B.Th."
+                    placeholder="e.g. B.Th., Diploma, Certificate"
                     className="emis-input"
                   />
                 </div>
@@ -499,6 +715,22 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
                     className="mb-1.5 block text-xs font-semibold"
                     style={{ color: 'var(--text-secondary)' }}
                   >
+                    Currency Code
+                  </label>
+                  <input
+                    maxLength={10}
+                    value={form.currency_code}
+                    onChange={(e) => handleChange('currency_code', e.target.value.toUpperCase())}
+                    placeholder="e.g. USD, KES"
+                    className="emis-input uppercase"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    className="mb-1.5 block text-xs font-semibold"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
                     Tuition Fee
                   </label>
                   <input
@@ -507,7 +739,7 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
                     step="0.01"
                     value={form.tuition_fee}
                     onChange={(e) => handleChange('tuition_fee', e.target.value)}
-                    placeholder="e.g. 120000"
+                    placeholder="e.g. 1200"
                     className="emis-input"
                   />
                 </div>
@@ -517,30 +749,22 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
                     className="mb-1.5 block text-xs font-semibold"
                     style={{ color: 'var(--text-secondary)' }}
                   >
-                    Currency Code (3 letters)
+                    Last Revised
                   </label>
                   <input
-                    maxLength={3}
-                    value={form.currency_code}
-                    onChange={(e) => handleChange('currency_code', e.target.value.toUpperCase())}
-                    placeholder="KES or USD"
-                    className="emis-input uppercase"
+                    type="date"
+                    min="1900-01-01"
+                    max="2100-12-31"
+                    disabled={lastRevisedColumnMissing}
+                    value={form.last_revised_on}
+                    onChange={(e) => handleChange('last_revised_on', e.target.value)}
+                    className="emis-input disabled:cursor-not-allowed disabled:opacity-60"
                   />
-                </div>
-
-                <div className="sm:col-span-2">
-                  <label
-                    className="mb-1.5 block text-xs font-semibold"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    Minimum Teaching Qualification
-                  </label>
-                  <input
-                    value={form.min_teaching_qualification}
-                    onChange={(e) => handleChange('min_teaching_qualification', e.target.value)}
-                    placeholder="e.g. Master of Divinity"
-                    className="emis-input"
-                  />
+                  <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    {lastRevisedColumnMissing
+                      ? 'Run 005_programme_last_revised.sql to enable this field.'
+                      : 'Optional — date the curriculum was last updated.'}
+                  </p>
                 </div>
               </div>
 
@@ -549,7 +773,7 @@ export default function ProgrammesPage({ role }: { role: string | null }) {
                   Cancel
                 </button>
                 <button type="submit" disabled={saving} className="emis-btn-primary">
-                  {saving ? 'Saving...' : editingId ? 'Save Changes' : 'Add Programme'}
+                  {saving ? 'Saving...' : editing ? 'Save Changes' : 'Add Programme'}
                 </button>
               </div>
             </form>

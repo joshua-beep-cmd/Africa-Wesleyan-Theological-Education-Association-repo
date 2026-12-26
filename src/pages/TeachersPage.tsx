@@ -11,7 +11,16 @@ import {
   type PersonRow,
   type ProgrammeOption,
 } from '../lib/types'
+import {
+  AFRICA_COUNTRIES,
+  OTHER_COUNTRIES,
+  findCountryByName,
+  formatInternationalPhone,
+  getDialCodeForCountry,
+  stripDialCodeForEdit,
+} from '../lib/countries'
 import { CloseIcon, PlusIcon } from '../components/Icons'
+import { PhoneInput } from '../components/PhoneInput'
 
 type TeacherRecord = {
   teacher_id: string
@@ -53,6 +62,48 @@ const emptyForm: FormState = {
   programme_ids: [],
 }
 
+const COUNTRIES_BY_DIAL_LENGTH = [...AFRICA_COUNTRIES, ...OTHER_COUNTRIES].sort(
+  (a, b) => b.dialCode.length - a.dialCode.length
+)
+
+function resolveCountryName(name: string | null | undefined): string {
+  if (!name) return ''
+  return findCountryByName(name)?.name ?? name
+}
+
+function parsePhoneForEdit(
+  rawPhone: string | null | undefined,
+  fallbackCountry: string
+): { country: string; local: string } {
+  const normalizedFallback = resolveCountryName(fallbackCountry)
+  const trimmed = (rawPhone ?? '').trim()
+  if (!trimmed) {
+    return { country: normalizedFallback, local: '' }
+  }
+
+  // Prefer the institution's own country first for shared dial codes (e.g. +1)
+  const fallbackDial = getDialCodeForCountry(normalizedFallback)
+  if (fallbackDial && trimmed.startsWith(fallbackDial)) {
+    return {
+      country: normalizedFallback,
+      local: stripDialCodeForEdit(trimmed, normalizedFallback),
+    }
+  }
+
+  const match = COUNTRIES_BY_DIAL_LENGTH.find((c) => trimmed.startsWith(c.dialCode))
+  if (match) {
+    return {
+      country: match.name,
+      local: stripDialCodeForEdit(trimmed, match.name),
+    }
+  }
+
+  return {
+    country: normalizedFallback,
+    local: stripDialCodeForEdit(trimmed, normalizedFallback),
+  }
+}
+
 export default function TeachersPage({ role }: { role: string | null }) {
   const canEdit = role === 'admin' || role === 'editor'
   const canDelete = role === 'admin'
@@ -74,9 +125,10 @@ export default function TeachersPage({ role }: { role: string | null }) {
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<TeacherRecord | null>(null)
   const [form, setForm] = useState<FormState>(emptyForm)
+  const [phoneCountry, setPhoneCountry] = useState('')
   const [saving, setSaving] = useState(false)
 
- async function fetchAll(): Promise<{
+  async function fetchAll(): Promise<{
     institutions: InstitutionOption[]
     programmes: ProgrammeOption[]
     links: TeacherProgrammeLink[]
@@ -232,7 +284,7 @@ export default function TeachersPage({ role }: { role: string | null }) {
       active = false
     }
   }, [])
-  
+
   useEffect(() => {
     if (!modalOpen) return
     function onKeyDown(e: KeyboardEvent) {
@@ -240,6 +292,7 @@ export default function TeachersPage({ role }: { role: string | null }) {
         setModalOpen(false)
         setEditing(null)
         setForm(emptyForm)
+        setPhoneCountry('')
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -283,15 +336,23 @@ export default function TeachersPage({ role }: { role: string | null }) {
     [programmes, form.institution_id]
   )
 
+  function getInstitutionCountry(institutionId: string): string {
+    const inst = institutions.find((i) => i.institution_id === institutionId)
+    return resolveCountryName(inst?.country)
+  }
+
   function openNewModal() {
+    const defaultInstitutionId = institutions[0]?.institution_id ?? ''
     setEditing(null)
-    setForm({ ...emptyForm, institution_id: institutions[0]?.institution_id ?? '' })
+    setForm({ ...emptyForm, institution_id: defaultInstitutionId })
+    setPhoneCountry(getInstitutionCountry(defaultInstitutionId))
     setError(null)
     setModalOpen(true)
   }
 
   function startEdit(t: TeacherRecord) {
     const person = unwrapOne(t.persons)
+    const parsed = parsePhoneForEdit(person?.phone, getInstitutionCountry(t.institution_id))
     setEditing(t)
     setForm({
       personMode: 'existing',
@@ -301,9 +362,10 @@ export default function TeachersPage({ role }: { role: string | null }) {
       full_name: person?.full_name ?? '',
       highest_qualification: person?.highest_qualification ?? '',
       email: person?.email ?? '',
-      phone: person?.phone ?? '',
+      phone: parsed.local,
       programme_ids: linksByTeacher.get(t.teacher_id) ?? [],
     })
+    setPhoneCountry(parsed.country)
     setError(null)
     setModalOpen(true)
   }
@@ -312,6 +374,7 @@ export default function TeachersPage({ role }: { role: string | null }) {
     setModalOpen(false)
     setEditing(null)
     setForm(emptyForm)
+    setPhoneCountry('')
   }
 
   function toggleProgramme(id: string) {
@@ -325,14 +388,16 @@ export default function TeachersPage({ role }: { role: string | null }) {
 
   function handleExistingPersonSelect(personId: string) {
     const match = people.find((p) => p.person_id === personId)
+    const parsed = parsePhoneForEdit(match?.phone, getInstitutionCountry(form.institution_id))
     setForm((prev) => ({
       ...prev,
       existing_person_id: personId,
       full_name: match?.full_name ?? '',
       highest_qualification: match?.highest_qualification ?? '',
       email: match?.email ?? '',
-      phone: match?.phone ?? '',
+      phone: parsed.local,
     }))
+    setPhoneCountry(parsed.country)
   }
 
   async function handleSubmit(e: SyntheticEvent<HTMLFormElement>) {
@@ -358,7 +423,7 @@ export default function TeachersPage({ role }: { role: string | null }) {
       full_name: form.full_name.trim(),
       highest_qualification: form.highest_qualification.trim() || null,
       email: form.email.trim() || null,
-      phone: form.phone.trim() || null,
+      phone: formatInternationalPhone(getDialCodeForCountry(phoneCountry), form.phone) || null,
     }
 
     if (editing || form.personMode === 'existing') {
@@ -722,9 +787,18 @@ export default function TeachersPage({ role }: { role: string | null }) {
                 type="button"
                 onClick={closeModal}
                 aria-label="Close modal"
-                className="emis-btn-secondary h-8 w-8 p-0"
+                className="emis-btn-secondary"
+                style={{
+                  width: 32,
+                  height: 32,
+                  padding: 0,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
               >
-                <CloseIcon className="h-4 w-4" />
+                <CloseIcon className="h-4 w-4 shrink-0" />
               </button>
             </div>
 
@@ -735,7 +809,7 @@ export default function TeachersPage({ role }: { role: string | null }) {
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
                       setForm((prev) => ({
                         ...prev,
                         personMode: 'new',
@@ -745,7 +819,8 @@ export default function TeachersPage({ role }: { role: string | null }) {
                         email: '',
                         phone: '',
                       }))
-                    }
+                      setPhoneCountry(getInstitutionCountry(form.institution_id))
+                    }}
                     className={
                       form.personMode === 'new'
                         ? 'emis-btn-primary py-1.5 text-xs'
@@ -803,13 +878,17 @@ export default function TeachersPage({ role }: { role: string | null }) {
                   <select
                     required
                     value={form.institution_id}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextInstitutionId = e.target.value
                       setForm((prev) => ({
                         ...prev,
-                        institution_id: e.target.value,
+                        institution_id: nextInstitutionId,
                         programme_ids: [],
                       }))
-                    }
+                      if (!form.phone.trim()) {
+                        setPhoneCountry(getInstitutionCountry(nextInstitutionId))
+                      }
+                    }}
                     className="emis-input"
                   >
                     {institutions.map((i) => (
@@ -877,7 +956,7 @@ export default function TeachersPage({ role }: { role: string | null }) {
                   />
                 </div>
 
-                <div>
+                <div className="sm:col-span-2">
                   <label
                     className="mb-1.5 block text-xs font-semibold"
                     style={{ color: 'var(--text-secondary)' }}
@@ -892,17 +971,18 @@ export default function TeachersPage({ role }: { role: string | null }) {
                   />
                 </div>
 
-                <div>
+                <div className="sm:col-span-2">
                   <label
                     className="mb-1.5 block text-xs font-semibold"
                     style={{ color: 'var(--text-secondary)' }}
                   >
                     Phone
                   </label>
-                  <input
+                  <PhoneInput
+                    country={phoneCountry}
+                    onCountryChange={setPhoneCountry}
                     value={form.phone}
-                    onChange={(e) => setForm((prev) => ({ ...prev, phone: e.target.value }))}
-                    className="emis-input"
+                    onChange={(val) => setForm((prev) => ({ ...prev, phone: val }))}
                   />
                 </div>
               </div>

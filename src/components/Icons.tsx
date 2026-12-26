@@ -73,6 +73,16 @@ export function UsersIcon({ className }: IconProps) {
   )
 }
 
+export function GraduationCapIcon({ className }: IconProps) {
+  return (
+    <svg {...base(className)}>
+      <path d="M22 10 12 5 2 10l10 5 10-5z" />
+      <path d="M6 12.5v5c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5v-5" />
+      <path d="M22 10v6" />
+    </svg>
+  )
+}
+
 export function RefreshIcon({ className }: IconProps) {
   return (
     <svg {...base(className)}>
@@ -138,6 +148,15 @@ export function ArrowUpRightIcon({ className }: IconProps) {
   return (
     <svg {...base(className)}>
       <path d="M7 17 17 7M7 7h10v10" />
+    </svg>
+  )
+}
+
+export function ArrowLeftIcon({ className }: IconProps) {
+  return (
+    <svg {...base(className)}>
+      <path d="M19 12H5" />
+      <path d="m12 19-7-7 7-7" />
     </svg>
   )
 }

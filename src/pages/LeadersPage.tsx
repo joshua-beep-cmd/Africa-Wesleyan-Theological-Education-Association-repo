@@ -12,7 +12,16 @@ import {
   type LeaderRole,
   type PersonRow,
 } from '../lib/types'
+import {
+  AFRICA_COUNTRIES,
+  OTHER_COUNTRIES,
+  findCountryByName,
+  formatInternationalPhone,
+  getDialCodeForCountry,
+  stripDialCodeForEdit,
+} from '../lib/countries'
 import { CameraIcon, CloseIcon, PlusIcon } from '../components/Icons'
+import { PhoneInput } from '../components/PhoneInput'
 import Tooltip from '../components/Tooltip'
 
 type LeaderRecord = {
@@ -48,6 +57,48 @@ const emptyForm: FormState = {
   phone: '',
 }
 
+const COUNTRIES_BY_DIAL_LENGTH = [...AFRICA_COUNTRIES, ...OTHER_COUNTRIES].sort(
+  (a, b) => b.dialCode.length - a.dialCode.length
+)
+
+function resolveCountryName(name: string | null | undefined): string {
+  if (!name) return ''
+  return findCountryByName(name)?.name ?? name
+}
+
+function parsePhoneForEdit(
+  rawPhone: string | null | undefined,
+  fallbackCountry: string
+): { country: string; local: string } {
+  const normalizedFallback = resolveCountryName(fallbackCountry)
+  const trimmed = (rawPhone ?? '').trim()
+  if (!trimmed) {
+    return { country: normalizedFallback, local: '' }
+  }
+
+  // Prefer the institution's own country first for shared dial codes (e.g. +1)
+  const fallbackDial = getDialCodeForCountry(normalizedFallback)
+  if (fallbackDial && trimmed.startsWith(fallbackDial)) {
+    return {
+      country: normalizedFallback,
+      local: stripDialCodeForEdit(trimmed, normalizedFallback),
+    }
+  }
+
+  const match = COUNTRIES_BY_DIAL_LENGTH.find((c) => trimmed.startsWith(c.dialCode))
+  if (match) {
+    return {
+      country: match.name,
+      local: stripDialCodeForEdit(trimmed, match.name),
+    }
+  }
+
+  return {
+    country: normalizedFallback,
+    local: stripDialCodeForEdit(trimmed, normalizedFallback),
+  }
+}
+
 export default function LeadersPage({ role }: { role: string | null }) {
   const canEdit = role === 'admin' || role === 'editor'
   const canDelete = role === 'admin'
@@ -69,6 +120,7 @@ export default function LeadersPage({ role }: { role: string | null }) {
   const [viewing, setViewing] = useState<LeaderRecord | null>(null)
   const [editing, setEditing] = useState<LeaderRecord | null>(null)
   const [form, setForm] = useState<FormState>(emptyForm)
+  const [phoneCountry, setPhoneCountry] = useState('')
 
   const [photoFile, setPhotoFile] = useState<File | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
@@ -88,8 +140,8 @@ export default function LeadersPage({ role }: { role: string | null }) {
       .order('name', { ascending: true })
 
     let missingCol = false
-    let peopleData: PersonRow[] 
-    let peopleError: string | null 
+    let peopleData: PersonRow[]
+    let peopleError: string | null
 
     const peopleWithPhoto = await supabase
       .from('persons')
@@ -109,8 +161,8 @@ export default function LeadersPage({ role }: { role: string | null }) {
       peopleError = peopleWithPhoto.error?.message ?? null
     }
 
-    let leaderData: LeaderRecord[] 
-    let leaderError: string | null 
+    let leaderData: LeaderRecord[]
+    let leaderError: string | null
 
     const leaderWithPhoto = await supabase
       .from('institution_leaders')
@@ -213,7 +265,7 @@ export default function LeadersPage({ role }: { role: string | null }) {
       active = false
     }
   }, [])
-  
+
   // Revoke object URL on change or unmount to avoid memory leaks
   useEffect(() => {
     return () => {
@@ -229,6 +281,7 @@ export default function LeadersPage({ role }: { role: string | null }) {
         setModalOpen(false)
         setEditing(null)
         setForm(emptyForm)
+        setPhoneCountry('')
         setPhotoFile(null)
         setPreviewUrl(null)
         setRemoveExistingPhoto(false)
@@ -255,6 +308,11 @@ export default function LeadersPage({ role }: { role: string | null }) {
     })
   }, [leaders, search, institutionFilter, roleFilter])
 
+  function getInstitutionCountry(institutionId: string): string {
+    const inst = institutions.find((i) => i.institution_id === institutionId)
+    return resolveCountryName(inst?.country)
+  }
+
   function getPhotoUrl(photoPath: string | null | undefined): string | null {
     if (!photoPath || brokenImages[photoPath]) return null
     return signedUrls[photoPath] ?? null
@@ -278,6 +336,7 @@ export default function LeadersPage({ role }: { role: string | null }) {
 
   function handleExistingPersonSelect(personId: string) {
     const match = people.find((p) => p.person_id === personId)
+    const parsed = parsePhoneForEdit(match?.phone, getInstitutionCountry(form.institution_id))
     setPhotoFile(null)
     setPreviewUrl(null)
     setRemoveExistingPhoto(false)
@@ -287,16 +346,19 @@ export default function LeadersPage({ role }: { role: string | null }) {
       full_name: match?.full_name ?? '',
       highest_qualification: match?.highest_qualification ?? '',
       email: match?.email ?? '',
-      phone: match?.phone ?? '',
+      phone: parsed.local,
     }))
+    setPhoneCountry(parsed.country)
   }
 
   function openNewModal() {
+    const defaultInstitutionId = institutions[0]?.institution_id ?? ''
     setEditing(null)
     setForm({
       ...emptyForm,
-      institution_id: institutions[0]?.institution_id ?? '',
+      institution_id: defaultInstitutionId,
     })
+    setPhoneCountry(getInstitutionCountry(defaultInstitutionId))
     setPhotoFile(null)
     setPreviewUrl(null)
     setRemoveExistingPhoto(false)
@@ -306,6 +368,11 @@ export default function LeadersPage({ role }: { role: string | null }) {
 
   function startEdit(leader: LeaderRecord) {
     const person = unwrapOne(leader.persons)
+    const inst = unwrapOne(leader.institutions)
+    const parsed = parsePhoneForEdit(
+      person?.phone,
+      inst?.country ?? getInstitutionCountry(leader.institution_id)
+    )
     setViewing(null)
     setEditing(leader)
     setForm({
@@ -316,8 +383,9 @@ export default function LeadersPage({ role }: { role: string | null }) {
       full_name: person?.full_name ?? '',
       highest_qualification: person?.highest_qualification ?? '',
       email: person?.email ?? '',
-      phone: person?.phone ?? '',
+      phone: parsed.local,
     })
+    setPhoneCountry(parsed.country)
     setPhotoFile(null)
     setPreviewUrl(null)
     setRemoveExistingPhoto(false)
@@ -329,6 +397,7 @@ export default function LeadersPage({ role }: { role: string | null }) {
     setModalOpen(false)
     setEditing(null)
     setForm(emptyForm)
+    setPhoneCountry('')
     setPhotoFile(null)
     setPreviewUrl(null)
     setRemoveExistingPhoto(false)
@@ -360,7 +429,7 @@ export default function LeadersPage({ role }: { role: string | null }) {
       full_name: form.full_name.trim(),
       highest_qualification: form.highest_qualification.trim() || null,
       email: form.email.trim() || null,
-      phone: form.phone.trim() || null,
+      phone: formatInternationalPhone(getDialCodeForCountry(phoneCountry), form.phone) || null,
     }
 
     if (editing || form.personMode === 'existing') {
@@ -704,116 +773,126 @@ export default function LeadersPage({ role }: { role: string | null }) {
       </div>
 
       {/* Portrait Detail Modal */}
-      {viewing && (() => {
-        const person = unwrapOne(viewing.persons)
-        const inst = unwrapOne(viewing.institutions)
-        const photoSrc = getPhotoUrl(person?.photo_path)
-        const displayName = person?.full_name ?? 'Unnamed Leader'
+      {viewing &&
+        (() => {
+          const person = unwrapOne(viewing.persons)
+          const inst = unwrapOne(viewing.institutions)
+          const photoSrc = getPhotoUrl(person?.photo_path)
+          const displayName = person?.full_name ?? 'Unnamed Leader'
 
-        return (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-xs"
-            style={{ backgroundColor: 'var(--backdrop)' }}
-            onClick={() => setViewing(null)}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Leader profile"
-          >
+          return (
             <div
-              className="emis-card w-full max-w-md overflow-hidden shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
+              className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-xs"
+              style={{ backgroundColor: 'var(--backdrop)' }}
+              onClick={() => setViewing(null)}
+              role="dialog"
+              aria-modal="true"
+              aria-label="Leader profile"
             >
               <div
-                className="relative flex h-56 items-center justify-center"
-                style={{ backgroundColor: 'var(--accent-soft)' }}
+                className="emis-card w-full max-w-md overflow-hidden shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
               >
-                {photoSrc ? (
-                  <img
-                    src={photoSrc}
-                    alt={displayName}
-                    className="h-full w-full object-cover object-top"
-                  />
-                ) : (
-                  <span
-                    className="text-5xl font-bold"
-                    style={{ color: 'var(--accent-soft-text)' }}
-                  >
-                    {getInitials(displayName)}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setViewing(null)}
-                  aria-label="Close profile"
-                  className="emis-btn-secondary absolute right-3 top-3 h-8 w-8 p-0"
+                <div
+                  className="relative flex h-56 items-center justify-center"
+                  style={{ backgroundColor: 'var(--accent-soft)' }}
                 >
-                  <CloseIcon className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div className="space-y-4 p-6">
-                <div>
-                  <span
-                    className="inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold"
-                    style={{ backgroundColor: 'var(--badge-bg)', color: 'var(--badge-text)' }}
-                  >
-                    {LEADER_ROLE_LABELS[viewing.role]}
-                  </span>
-                  <h3 className="mt-2 text-xl font-bold" style={{ color: 'var(--text-primary)' }}>
-                    {displayName}
-                  </h3>
-                  <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
-                    {inst ? `${inst.name} (${inst.country})` : '—'}
-                  </p>
-                </div>
-
-                <dl
-                  className="grid grid-cols-1 gap-2 rounded-2xl p-4 text-xs"
-                  style={{ backgroundColor: 'var(--bg-input)' }}
-                >
-                  <div className="flex justify-between gap-2">
-                    <dt style={{ color: 'var(--text-muted)' }}>Qualification</dt>
-                    <dd className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                      {person?.highest_qualification ?? '—'}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt style={{ color: 'var(--text-muted)' }}>Email</dt>
-                    <dd className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                      {person?.email ?? '—'}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt style={{ color: 'var(--text-muted)' }}>Phone</dt>
-                    <dd className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                      {person?.phone ?? '—'}
-                    </dd>
-                  </div>
-                </dl>
-
-                <div className="flex justify-end gap-2">
+                  {photoSrc ? (
+                    <img
+                      src={photoSrc}
+                      alt={displayName}
+                      className="h-full w-full object-cover object-top"
+                    />
+                  ) : (
+                    <span
+                      className="text-5xl font-bold"
+                      style={{ color: 'var(--accent-soft-text)' }}
+                    >
+                      {getInitials(displayName)}
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={() => setViewing(null)}
-                    className="emis-btn-secondary"
+                    aria-label="Close profile"
+                    className="emis-btn-secondary absolute right-3 top-3"
+                    style={{
+                      width: 32,
+                      height: 32,
+                      padding: 0,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
                   >
-                    Close
+                    <CloseIcon className="h-4 w-4 shrink-0" />
                   </button>
-                  {canEdit && (
+                </div>
+
+                <div className="space-y-4 p-6">
+                  <div>
+                    <span
+                      className="inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold"
+                      style={{ backgroundColor: 'var(--badge-bg)', color: 'var(--badge-text)' }}
+                    >
+                      {LEADER_ROLE_LABELS[viewing.role]}
+                    </span>
+                    <h3 className="mt-2 text-xl font-bold" style={{ color: 'var(--text-primary)' }}>
+                      {displayName}
+                    </h3>
+                    <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
+                      {inst ? `${inst.name} (${inst.country})` : '—'}
+                    </p>
+                  </div>
+
+                  <dl
+                    className="grid grid-cols-1 gap-2 rounded-2xl p-4 text-xs"
+                    style={{ backgroundColor: 'var(--bg-input)' }}
+                  >
+                    <div className="flex justify-between gap-2">
+                      <dt style={{ color: 'var(--text-muted)' }}>Qualification</dt>
+                      <dd className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                        {person?.highest_qualification ?? '—'}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt style={{ color: 'var(--text-muted)' }}>Email</dt>
+                      <dd className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                        {person?.email ?? '—'}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt style={{ color: 'var(--text-muted)' }}>Phone</dt>
+                      <dd className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                        {person?.phone ?? '—'}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  <div className="flex justify-end gap-2">
                     <button
                       type="button"
-                      onClick={() => startEdit(viewing)}
-                      className="emis-btn-primary"
+                      onClick={() => setViewing(null)}
+                      className="emis-btn-secondary"
                     >
-                      Edit / Upload Photo
+                      Close
                     </button>
-                  )}
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => startEdit(viewing)}
+                        className="emis-btn-primary"
+                      >
+                        Edit / Upload Photo
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-        )
-      })()}
+          )
+        })()}
 
       {/* Add / Edit Modal */}
       {modalOpen && (
@@ -844,9 +923,18 @@ export default function LeadersPage({ role }: { role: string | null }) {
                 type="button"
                 onClick={closeModal}
                 aria-label="Close modal"
-                className="emis-btn-secondary h-8 w-8 p-0"
+                className="emis-btn-secondary"
+                style={{
+                  width: 32,
+                  height: 32,
+                  padding: 0,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
               >
-                <CloseIcon className="h-4 w-4" />
+                <CloseIcon className="h-4 w-4 shrink-0" />
               </button>
             </div>
 
@@ -934,6 +1022,7 @@ export default function LeadersPage({ role }: { role: string | null }) {
                         email: '',
                         phone: '',
                       }))
+                      setPhoneCountry(getInstitutionCountry(form.institution_id))
                       setPhotoFile(null)
                       setPreviewUrl(null)
                       setRemoveExistingPhoto(false)
@@ -995,9 +1084,13 @@ export default function LeadersPage({ role }: { role: string | null }) {
                   <select
                     required
                     value={form.institution_id}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, institution_id: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      const nextInstitutionId = e.target.value
+                      setForm((prev) => ({ ...prev, institution_id: nextInstitutionId }))
+                      if (!form.phone.trim()) {
+                        setPhoneCountry(getInstitutionCountry(nextInstitutionId))
+                      }
+                    }}
                     className="emis-input"
                   >
                     {institutions.map((i) => (
@@ -1064,7 +1157,7 @@ export default function LeadersPage({ role }: { role: string | null }) {
                   />
                 </div>
 
-                <div>
+                <div className="sm:col-span-2">
                   <label
                     className="mb-1.5 block text-xs font-semibold"
                     style={{ color: 'var(--text-secondary)' }}
@@ -1079,17 +1172,18 @@ export default function LeadersPage({ role }: { role: string | null }) {
                   />
                 </div>
 
-                <div>
+                <div className="sm:col-span-2">
                   <label
                     className="mb-1.5 block text-xs font-semibold"
                     style={{ color: 'var(--text-secondary)' }}
                   >
                     Phone
                   </label>
-                  <input
+                  <PhoneInput
+                    country={phoneCountry}
+                    onCountryChange={setPhoneCountry}
                     value={form.phone}
-                    onChange={(e) => setForm((prev) => ({ ...prev, phone: e.target.value }))}
-                    className="emis-input"
+                    onChange={(val) => setForm((prev) => ({ ...prev, phone: val }))}
                   />
                 </div>
               </div>

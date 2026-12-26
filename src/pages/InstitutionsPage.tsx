@@ -1,7 +1,22 @@
-import { useEffect, useMemo, useState, type SyntheticEvent } from 'react'
+import { useEffect, useMemo, useState, type ChangeEvent, type SyntheticEvent } from 'react'
 import { supabase } from '../lib/supabase'
-import type { Institution } from '../lib/types'
-import { CloseIcon, PlusIcon } from '../components/Icons'
+import {
+  ALLOWED_PHOTO_TYPES,
+  createSignedLogoMap,
+  getInitials,
+  isMissingLogoColumnError,
+  validatePhotoFile,
+  type Institution,
+} from '../lib/types'
+import {
+  AFRICA_COUNTRIES,
+  OTHER_COUNTRIES,
+  findCountryByName,
+  formatInternationalPhone,
+  getDialCodeForCountry,
+  stripDialCodeForEdit,
+} from '../lib/countries'
+import { CameraIcon, CloseIcon, PlusIcon } from '../components/Icons'
 
 type FormState = {
   name: string
@@ -23,68 +38,141 @@ const emptyForm: FormState = {
   po_box: '',
 }
 
-export default function InstitutionsPage({ role }: { role: string | null }) {
-  const canEdit = role === 'admin' || role === 'editor'
+async function fetchAllInstitutions(): Promise<{
+  rows: Institution[]
+  logoColumnMissing: boolean
+  errorMessage: string | null
+}> {
+  let logoColumnMissing = false
+  let rows: Institution[]
+  let errorMessage: string | null
+
+  const withLogo = await supabase
+    .from('institutions')
+    .select(
+      'institution_id, name, country, state, governing_body, official_phone, email, po_box, logo_path'
+    )
+    .order('name', { ascending: true })
+
+  if (withLogo.error && isMissingLogoColumnError(withLogo.error.message)) {
+    logoColumnMissing = true
+    const fallback = await supabase
+      .from('institutions')
+      .select('institution_id, name, country, state, governing_body, official_phone, email, po_box')
+      .order('name', { ascending: true })
+    rows = (fallback.data as Institution[]) ?? []
+    errorMessage = fallback.error?.message ?? null
+  } else {
+    rows = (withLogo.data as Institution[]) ?? []
+    errorMessage = withLogo.error?.message ?? null
+  }
+
+  return { rows, logoColumnMissing, errorMessage }
+}
+
+export default function InstitutionsPage({
+  role,
+  onOpenInstitution,
+}: {
+  role: string | null
+  onOpenInstitution: (institutionId: string) => void
+}) {
+  const canEdit = role === 'admin'
   const canDelete = role === 'admin'
 
   const [institutions, setInstitutions] = useState<Institution[]>([])
+  const [logoUrls, setLogoUrls] = useState<Record<string, string>>({})
+  const [brokenLogos, setBrokenLogos] = useState<Record<string, boolean>>({})
+  const [logoColumnMissing, setLogoColumnMissing] = useState(false)
+
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [countryFilter, setCountryFilter] = useState('all')
 
   const [modalOpen, setModalOpen] = useState(false)
+  const [editing, setEditing] = useState<Institution | null>(null)
   const [form, setForm] = useState<FormState>(emptyForm)
-  const [editingId, setEditingId] = useState<string | null>(null)
+
+  const [logoFile, setLogoFile] = useState<File | null>(null)
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null)
+  const [removeExistingLogo, setRemoveExistingLogo] = useState(false)
   const [saving, setSaving] = useState(false)
+
+  const selectedCountry = findCountryByName(form.country)
+  const activeDialCode = selectedCountry?.dialCode ?? ''
+  const phoneHasLeadingZero = form.official_phone.trim().startsWith('0')
+  const phonePreview = formatInternationalPhone(activeDialCode, form.official_phone)
 
   async function loadInstitutions() {
     setLoading(true)
     setError(null)
-    const { data, error } = await supabase
-      .from('institutions')
-      .select('institution_id, name, country, state, governing_body, official_phone, email, po_box')
-      .order('name', { ascending: true })
+    const { rows, logoColumnMissing: missingCol, errorMessage } = await fetchAllInstitutions()
 
-    if (error) {
-      setError(error.message)
+    if (errorMessage) {
+      setError(errorMessage)
       setLoading(false)
       return
     }
-    setInstitutions(data ?? [])
+
+    setLogoColumnMissing(missingCol)
+    setInstitutions(rows)
+    setBrokenLogos({})
+
+    if (!missingCol) {
+      const signed = await createSignedLogoMap(rows.map((r) => r.logo_path))
+      setLogoUrls(signed)
+    } else {
+      setLogoUrls({})
+    }
     setLoading(false)
   }
 
   useEffect(() => {
     let active = true
-    async function fetchInitial() {
-      const { data, error } = await supabase
-        .from('institutions')
-        .select('institution_id, name, country, state, governing_body, official_phone, email, po_box')
-        .order('name', { ascending: true })
-
+    async function init() {
+      const { rows, logoColumnMissing: missingCol, errorMessage } = await fetchAllInstitutions()
       if (!active) return
-      if (error) {
-        setError(error.message)
+
+      if (errorMessage) {
+        setError(errorMessage)
         setLoading(false)
         return
       }
-      setInstitutions(data ?? [])
+
+      setLogoColumnMissing(missingCol)
+      setInstitutions(rows)
+
+      if (!missingCol) {
+        const signed = await createSignedLogoMap(rows.map((r) => r.logo_path))
+        if (!active) return
+        setLogoUrls(signed)
+      }
       setLoading(false)
     }
-    fetchInitial()
+    init()
     return () => {
       active = false
     }
   }, [])
+
+  // Revoke preview object URL on change or unmount
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl)
+    }
+  }, [previewUrl])
 
   useEffect(() => {
     if (!modalOpen) return
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         setModalOpen(false)
-        setEditingId(null)
+        setEditing(null)
         setForm(emptyForm)
+        setLogoFile(null)
+        setPreviewUrl(null)
+        setRemoveExistingLogo(false)
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -111,36 +199,68 @@ export default function InstitutionsPage({ role }: { role: string | null }) {
     })
   }, [institutions, search, countryFilter])
 
+  function getLogoUrl(logoPath: string | null | undefined): string | null {
+    if (!logoPath || brokenLogos[logoPath]) return null
+    return logoUrls[logoPath] ?? null
+  }
+
   function handleChange(field: keyof FormState, value: string) {
     setForm((prev) => ({ ...prev, [field]: value }))
   }
 
+  function handleSelectLogo(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+
+    const validationError = validatePhotoFile(file)
+    if (validationError) {
+      setError(validationError)
+      return
+    }
+    setError(null)
+    setRemoveExistingLogo(false)
+    setLogoFile(file)
+    setPreviewUrl(URL.createObjectURL(file))
+  }
+
   function openNewModal() {
-    setEditingId(null)
+    setEditing(null)
     setForm(emptyForm)
+    setLogoFile(null)
+    setPreviewUrl(null)
+    setRemoveExistingLogo(false)
     setError(null)
     setModalOpen(true)
   }
 
   function startEdit(inst: Institution) {
-    setEditingId(inst.institution_id)
+    const matchedCountry = findCountryByName(inst.country)
+    const normalizedCountry = matchedCountry?.name ?? inst.country
+    setEditing(inst)
     setForm({
       name: inst.name,
-      country: inst.country,
+      country: normalizedCountry,
       state: inst.state ?? '',
       governing_body: inst.governing_body ?? '',
-      official_phone: inst.official_phone ?? '',
+      official_phone: stripDialCodeForEdit(inst.official_phone, normalizedCountry),
       email: inst.email ?? '',
       po_box: inst.po_box ?? '',
     })
+    setLogoFile(null)
+    setPreviewUrl(null)
+    setRemoveExistingLogo(false)
     setError(null)
     setModalOpen(true)
   }
 
   function closeModal() {
     setModalOpen(false)
-    setEditingId(null)
+    setEditing(null)
     setForm(emptyForm)
+    setLogoFile(null)
+    setPreviewUrl(null)
+    setRemoveExistingLogo(false)
   }
 
   async function handleSubmit(e: SyntheticEvent<HTMLFormElement>) {
@@ -149,6 +269,7 @@ export default function InstitutionsPage({ role }: { role: string | null }) {
       setError('Institution name and country are required.')
       return
     }
+
     setSaving(true)
     setError(null)
 
@@ -157,36 +278,117 @@ export default function InstitutionsPage({ role }: { role: string | null }) {
       country: form.country.trim(),
       state: form.state.trim() || null,
       governing_body: form.governing_body.trim() || null,
-      official_phone: form.official_phone.trim() || null,
+      official_phone: formatInternationalPhone(
+        getDialCodeForCountry(form.country),
+        form.official_phone
+      ),
       email: form.email.trim() || null,
       po_box: form.po_box.trim() || null,
     }
 
-    const { error } = editingId
-      ? await supabase.from('institutions').update(payload).eq('institution_id', editingId)
-      : await supabase.from('institutions').insert(payload)
+    let targetInstitutionId: string
+    let previousLogoPath: string | null
 
-    if (error) {
-      setError(error.message)
-      setSaving(false)
-      return
+    if (editing) {
+      targetInstitutionId = editing.institution_id
+      previousLogoPath = editing.logo_path ?? null
+      const { error: updErr } = await supabase
+        .from('institutions')
+        .update(payload)
+        .eq('institution_id', targetInstitutionId)
+      if (updErr) {
+        setError(updErr.message)
+        setSaving(false)
+        return
+      }
+    } else {
+      previousLogoPath = null
+      const { data: created, error: insErr } = await supabase
+        .from('institutions')
+        .insert(payload)
+        .select('institution_id')
+        .single()
+      if (insErr || !created) {
+        setError(insErr?.message ?? 'Could not create institution.')
+        setSaving(false)
+        return
+      }
+      targetInstitutionId = created.institution_id
+    }
+
+    // Handle logo upload / replacement / removal after record exists
+    let logoWarning: string | null = null
+    if (!logoColumnMissing && (logoFile || removeExistingLogo)) {
+      if (logoFile) {
+        const ext = ALLOWED_PHOTO_TYPES[logoFile.type]
+        const storagePath = `${targetInstitutionId}/${crypto.randomUUID()}.${ext}`
+        const { error: uploadErr } = await supabase.storage
+          .from('institution-logos')
+          .upload(storagePath, logoFile, {
+            contentType: logoFile.type,
+            upsert: false,
+          })
+
+        if (uploadErr) {
+          logoWarning = `Institution saved, but logo upload failed: ${uploadErr.message}`
+        } else {
+          const { error: pathErr } = await supabase
+            .from('institutions')
+            .update({ logo_path: storagePath })
+            .eq('institution_id', targetInstitutionId)
+
+          if (pathErr) {
+            await supabase.storage.from('institution-logos').remove([storagePath])
+            logoWarning = `Institution saved, but could not link logo: ${pathErr.message}`
+          } else if (previousLogoPath) {
+            await supabase.storage.from('institution-logos').remove([previousLogoPath])
+          }
+        }
+      } else if (removeExistingLogo && previousLogoPath) {
+        const { error: clearErr } = await supabase
+          .from('institutions')
+          .update({ logo_path: null })
+          .eq('institution_id', targetInstitutionId)
+        if (clearErr) {
+          logoWarning = `Institution saved, but could not remove logo: ${clearErr.message}`
+        } else {
+          await supabase.storage.from('institution-logos').remove([previousLogoPath])
+        }
+      }
     }
 
     setSaving(false)
     closeModal()
     await loadInstitutions()
+    if (logoWarning) setError(logoWarning)
   }
 
-  async function handleDelete(id: string, name: string) {
-    if (!window.confirm(`Delete "${name}"? This will also remove its linked records.`)) return
+  async function handleDelete(inst: Institution) {
+    if (
+      !window.confirm(
+        `Delete "${inst.name}"? This will permanently remove all linked programmes, courses, leaders, teachers, accreditations, and student/graduation records.`
+      )
+    ) {
+      return
+    }
     setError(null)
-    const { error } = await supabase.from('institutions').delete().eq('institution_id', id)
+    const { error } = await supabase
+      .from('institutions')
+      .delete()
+      .eq('institution_id', inst.institution_id)
     if (error) {
       setError(error.message)
       return
     }
+    if (!logoColumnMissing && inst.logo_path) {
+      await supabase.storage.from('institution-logos').remove([inst.logo_path])
+    }
     await loadInstitutions()
   }
+
+  const modalLogoSrc = removeExistingLogo
+    ? null
+    : (previewUrl ?? getLogoUrl(editing?.logo_path))
 
   return (
     <div className="space-y-5">
@@ -197,7 +399,8 @@ export default function InstitutionsPage({ role }: { role: string | null }) {
           </h2>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
             {institutions.length} registered across {countries.length}{' '}
-            {countries.length === 1 ? 'country' : 'countries'}
+            {countries.length === 1 ? 'country' : 'countries'} · Click an institution to view its
+            full profile
           </p>
         </div>
         {canEdit && (
@@ -207,6 +410,14 @@ export default function InstitutionsPage({ role }: { role: string | null }) {
           </button>
         )}
       </div>
+
+      {logoColumnMissing && (
+        <div className="emis-alert-info">
+          Logo uploads are paused until you run{' '}
+          <strong>004_institution_logos_courses_students.sql</strong> in your Supabase SQL Editor.
+          Institution details still work normally.
+        </div>
+      )}
 
       {error && !modalOpen && <div className="emis-alert-error">{error}</div>}
 
@@ -276,77 +487,123 @@ export default function InstitutionsPage({ role }: { role: string | null }) {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((inst) => (
-                  <tr
-                    key={inst.institution_id}
-                    className="border-b transition last:border-b-0"
-                    style={{ borderColor: 'var(--border-subtle)' }}
-                    onMouseEnter={(e) =>
-                      (e.currentTarget.style.backgroundColor = 'var(--bg-table-hover)')
-                    }
-                    onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
-                  >
-                    <td className="px-4 py-3.5">
-                      <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        {inst.name}
-                      </p>
-                      {inst.po_box && (
-                        <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                          P.O. Box {inst.po_box}
-                        </p>
-                      )}
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <span
-                        className="inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold"
-                        style={{
-                          backgroundColor: 'var(--badge-bg)',
-                          color: 'var(--badge-text)',
-                        }}
-                      >
-                        {inst.country}
-                      </span>
-                      {inst.state && (
-                        <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-                          {inst.state}
-                        </p>
-                      )}
-                    </td>
-                    <td className="px-4 py-3.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                      {inst.governing_body ?? '—'}
-                    </td>
-                    <td className="px-4 py-3.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                      <p>{inst.email ?? '—'}</p>
-                      {inst.official_phone && (
-                        <p style={{ color: 'var(--text-muted)' }}>{inst.official_phone}</p>
-                      )}
-                    </td>
-                    {(canEdit || canDelete) && (
-                      <td className="px-4 py-3.5 text-right">
-                        <div className="flex justify-end gap-2">
-                          {canEdit && (
+                {filtered.map((inst) => {
+                  const logoSrc = getLogoUrl(inst.logo_path)
+                  return (
+                    <tr
+                      key={inst.institution_id}
+                      onClick={() => onOpenInstitution(inst.institution_id)}
+                      className="cursor-pointer border-b transition last:border-b-0"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                      onMouseEnter={(e) =>
+                        (e.currentTarget.style.backgroundColor = 'var(--bg-table-hover)')
+                      }
+                      onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
+                    >
+                      <td className="px-4 py-3.5">
+                        <div className="flex items-center gap-3">
+                          <div
+                            className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border text-xs font-bold"
+                            style={{
+                              backgroundColor: logoSrc ? '#ffffff' : 'var(--accent-soft)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--accent-soft-text)',
+                            }}
+                          >
+                            {logoSrc ? (
+                              <img
+                                src={logoSrc}
+                                alt={`${inst.name} logo`}
+                                className="h-full w-full object-contain p-0.5"
+                                onError={() => {
+                                  const path = inst.logo_path
+                                  if (path) {
+                                    setBrokenLogos((prev) => ({ ...prev, [path]: true }))
+                                  }
+                                }}
+                              />
+                            ) : (
+                              getInitials(inst.name)
+                            )}
+                          </div>
+                          <div className="min-w-0">
                             <button
                               type="button"
-                              onClick={() => startEdit(inst)}
-                              className="emis-btn-secondary py-1 text-xs"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                onOpenInstitution(inst.institution_id)
+                              }}
+                              className="cursor-pointer text-left font-semibold hover:underline focus:underline focus:outline-none"
+                              style={{ color: 'var(--text-primary)' }}
                             >
-                              Edit
+                              {inst.name}
                             </button>
-                          )}
-                          {canDelete && (
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(inst.institution_id, inst.name)}
-                              className="emis-btn-danger"
-                            >
-                              Delete
-                            </button>
-                          )}
+                            {inst.po_box && (
+                              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                                P.O. Box {inst.po_box}
+                              </p>
+                            )}
+                          </div>
                         </div>
                       </td>
-                    )}
-                  </tr>
-                ))}
+                      <td className="px-4 py-3.5">
+                        <span
+                          className="inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold"
+                          style={{
+                            backgroundColor: 'var(--badge-bg)',
+                            color: 'var(--badge-text)',
+                          }}
+                        >
+                          {inst.country}
+                        </span>
+                        {inst.state && (
+                          <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+                            {inst.state}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                        {inst.governing_body ?? '—'}
+                      </td>
+                      <td className="px-4 py-3.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                        <p>{inst.email ?? '—'}</p>
+                        {inst.official_phone && (
+                          <p style={{ color: 'var(--text-muted)' }}>{inst.official_phone}</p>
+                        )}
+                      </td>
+                      {(canEdit || canDelete) && (
+                        <td className="px-4 py-3.5 text-right">
+                          <div className="flex justify-end gap-2">
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  startEdit(inst)
+                                }}
+                                className="emis-btn-secondary py-1 text-xs"
+                              >
+                                Edit
+                              </button>
+                            )}
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  handleDelete(inst)
+                                }}
+                                className="emis-btn-danger"
+                              >
+                                Delete
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>
@@ -363,7 +620,7 @@ export default function InstitutionsPage({ role }: { role: string | null }) {
           aria-labelledby="inst-modal-title"
         >
           <div
-            className="emis-card max-h-[90vh] w-full max-w-lg overflow-y-auto shadow-2xl"
+            className="emis-card max-h-[92vh] w-full max-w-lg overflow-y-auto shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div
@@ -375,7 +632,7 @@ export default function InstitutionsPage({ role }: { role: string | null }) {
                 className="text-lg font-semibold"
                 style={{ color: 'var(--text-primary)' }}
               >
-                {editingId ? 'Edit Institution' : 'Add Institution'}
+                {editing ? 'Edit Institution' : 'Add Institution'}
               </h3>
               <button
                 type="button"
@@ -389,6 +646,74 @@ export default function InstitutionsPage({ role }: { role: string | null }) {
 
             <form onSubmit={handleSubmit} className="space-y-4 p-6">
               {error && <div className="emis-alert-error">{error}</div>}
+
+              {/* Institution Logo Uploader */}
+              <div
+                className="flex items-center gap-4 rounded-2xl border p-4"
+                style={{
+                  backgroundColor: 'var(--bg-input)',
+                  borderColor: 'var(--border-subtle)',
+                }}
+              >
+                <div
+                  className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-2xl border text-xl font-bold"
+                  style={{
+                    backgroundColor: modalLogoSrc ? '#ffffff' : 'var(--accent-soft)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--accent-soft-text)',
+                  }}
+                >
+                  {modalLogoSrc ? (
+                    <img
+                      src={modalLogoSrc}
+                      alt="Institution logo preview"
+                      className="h-full w-full object-contain p-1"
+                    />
+                  ) : (
+                    getInitials(form.name || 'IN')
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    Institution Logo
+                  </p>
+                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    JPEG, PNG, or WebP · Max 5 MB (private storage)
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <label
+                      className={`emis-btn-secondary cursor-pointer py-1 text-xs ${
+                        logoColumnMissing ? 'pointer-events-none opacity-50' : ''
+                      }`}
+                    >
+                      <CameraIcon className="h-3.5 w-3.5" />
+                      {modalLogoSrc ? 'Change Logo' : 'Upload Logo'}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        disabled={logoColumnMissing}
+                        onChange={handleSelectLogo}
+                        className="sr-only"
+                      />
+                    </label>
+
+                    {(modalLogoSrc || logoFile) && !logoColumnMissing && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLogoFile(null)
+                          setPreviewUrl(null)
+                          setRemoveExistingLogo(true)
+                        }}
+                        className="emis-btn-danger"
+                      >
+                        Remove Logo
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="sm:col-span-2">
@@ -413,13 +738,31 @@ export default function InstitutionsPage({ role }: { role: string | null }) {
                   >
                     Country *
                   </label>
-                  <input
+                  <select
                     required
                     value={form.country}
                     onChange={(e) => handleChange('country', e.target.value)}
-                    placeholder="e.g. Kenya"
                     className="emis-input"
-                  />
+                  >
+                    <option value="">Select country...</option>
+                    {form.country && !selectedCountry && (
+                      <option value={form.country}>{form.country}</option>
+                    )}
+                    <optgroup label="Africa">
+                      {AFRICA_COUNTRIES.map((c) => (
+                        <option key={c.name} value={c.name}>
+                          {c.name} ({c.dialCode})
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Other Countries">
+                      {OTHER_COUNTRIES.map((c) => (
+                        <option key={c.name} value={c.name}>
+                          {c.name} ({c.dialCode})
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
                 </div>
                 <div>
                   <label
@@ -448,20 +791,52 @@ export default function InstitutionsPage({ role }: { role: string | null }) {
                     className="emis-input"
                   />
                 </div>
-                <div>
+                <div className="sm:col-span-2">
                   <label
                     className="mb-1.5 block text-xs font-semibold"
                     style={{ color: 'var(--text-secondary)' }}
                   >
                     Official Phone
                   </label>
-                  <input
-                    value={form.official_phone}
-                    onChange={(e) => handleChange('official_phone', e.target.value)}
-                    className="emis-input"
-                  />
+                  <div
+                    className="flex overflow-hidden rounded-xl border transition focus-within:border-blue-500"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      backgroundColor: 'var(--bg-input)',
+                    }}
+                  >
+                    <span
+                      className="flex shrink-0 items-center border-r px-3 text-sm font-semibold"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        backgroundColor: 'var(--bg-card-muted)',
+                        color: activeDialCode ? 'var(--text-primary)' : 'var(--text-muted)',
+                      }}
+                    >
+                      {activeDialCode || 'Code'}
+                    </span>
+                    <input
+                      type="tel"
+                      value={form.official_phone}
+                      onChange={(e) => handleChange('official_phone', e.target.value)}
+                      placeholder={activeDialCode ? 'e.g. 712 345 678' : 'Select country first'}
+                      className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm outline-none"
+                      style={{ color: 'var(--text-primary)' }}
+                    />
+                  </div>
+                  {phonePreview && (
+                    <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      Saves as: <span className="font-semibold">{phonePreview}</span>
+                    </p>
+                  )}
+                  {activeDialCode && phoneHasLeadingZero && (
+                    <p className="mt-0.5 text-[11px]" style={{ color: '#d97706' }}>
+                      Starts with 0 — most countries drop the leading 0 after {activeDialCode}{' '}
+                      (exceptions like Côte d&apos;Ivoire and Italy keep it).
+                    </p>
+                  )}
                 </div>
-                <div>
+                <div className="sm:col-span-2">
                   <label
                     className="mb-1.5 block text-xs font-semibold"
                     style={{ color: 'var(--text-secondary)' }}
@@ -496,7 +871,7 @@ export default function InstitutionsPage({ role }: { role: string | null }) {
                   Cancel
                 </button>
                 <button type="submit" disabled={saving} className="emis-btn-primary">
-                  {saving ? 'Saving...' : editingId ? 'Save Changes' : 'Add Institution'}
+                  {saving ? 'Saving...' : editing ? 'Save Changes' : 'Add Institution'}
                 </button>
               </div>
             </form>

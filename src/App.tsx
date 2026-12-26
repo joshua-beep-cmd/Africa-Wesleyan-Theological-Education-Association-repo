@@ -6,6 +6,7 @@ import {
   AwardIcon,
   BookIcon,
   BuildingIcon,
+  GraduationCapIcon,
   GridIcon,
   LogOutIcon,
   MoonIcon,
@@ -19,10 +20,13 @@ import Tooltip from './components/Tooltip'
 import LoginPage from './pages/LoginPage'
 import OverviewPage from './pages/OverviewPage'
 import InstitutionsPage from './pages/InstitutionsPage'
+import InstitutionDetailPage from './pages/InstitutionDetailPage'
 import ProgrammesPage from './pages/ProgrammesPage'
+import ProgrammeDetailPage from './pages/ProgrammeDetailPage'
 import LeadersPage from './pages/LeadersPage'
 import AccreditationsPage from './pages/AccreditationsPage'
 import TeachersPage from './pages/TeachersPage'
+import StudentsPage from './pages/StudentsPage'
 import UsersPage from './pages/UsersPage'
 
 const BRAND_NAME = 'African Wesleyan Theological Education Association'
@@ -38,7 +42,53 @@ const NAV_ITEMS: Array<{
   { id: 'leaders', label: 'Leaders', icon: ShieldUserIcon },
   { id: 'accreditations', label: 'Accreditations', icon: AwardIcon },
   { id: 'teachers', label: 'Teachers', icon: UsersIcon },
+  { id: 'students', label: 'Students', icon: GraduationCapIcon },
 ]
+
+type RouteState = {
+  section: NavSection
+  institutionId: string | null
+  programmeId: string | null
+}
+
+const VALID_SECTIONS = new Set<NavSection>([
+  'overview',
+  'directory',
+  'programmes',
+  'leaders',
+  'accreditations',
+  'teachers',
+  'students',
+  'users',
+])
+
+function parseHash(hash: string): RouteState {
+  const cleaned = hash.replace(/^#\/?/, '').trim()
+  if (!cleaned) {
+    return { section: 'overview', institutionId: null, programmeId: null }
+  }
+
+  const [first, second] = cleaned.split('/').filter(Boolean)
+  let decodedId: string | null = null
+  if (second) {
+    try {
+      decodedId = decodeURIComponent(second)
+    } catch {
+      decodedId = null
+    }
+  }
+
+  if (first === 'institutions' && decodedId) {
+    return { section: 'directory', institutionId: decodedId, programmeId: null }
+  }
+  if (first === 'programmes' && decodedId) {
+    return { section: 'programmes', institutionId: null, programmeId: decodedId }
+  }
+  if (VALID_SECTIONS.has(first as NavSection)) {
+    return { section: first as NavSection, institutionId: null, programmeId: null }
+  }
+  return { section: 'overview', institutionId: null, programmeId: null }
+}
 
 function readInitialTheme(): ThemeMode {
   try {
@@ -55,7 +105,10 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(true)
   const [role, setRole] = useState<string | null>(null)
   const [roleError, setRoleError] = useState<string | null>(null)
-  const [activeNav, setActiveNav] = useState<NavSection>('overview')
+  const [route, setRoute] = useState<RouteState>(() => parseHash(window.location.hash))
+  const [programmeReturnInstitutionId, setProgrammeReturnInstitutionId] = useState<string | null>(
+    null
+  )
   const [refreshKey, setRefreshKey] = useState(0)
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme)
 
@@ -67,6 +120,59 @@ export default function App() {
       // ignore storage errors
     }
   }, [theme])
+
+  useEffect(() => {
+    function handleHashChange() {
+      const next = parseHash(window.location.hash)
+      setRoute(next)
+      if (!next.programmeId) {
+        setProgrammeReturnInstitutionId(null)
+      }
+      window.scrollTo({ top: 0 })
+    }
+    window.addEventListener('hashchange', handleHashChange)
+    return () => window.removeEventListener('hashchange', handleHashChange)
+  }, [])
+
+  function navigateHash(nextHash: string) {
+    const normalized = nextHash.startsWith('#') ? nextHash : `#${nextHash}`
+    if (window.location.hash === normalized) {
+      setRoute(parseHash(normalized))
+      window.scrollTo({ top: 0 })
+    } else {
+      window.location.hash = normalized
+    }
+  }
+
+  function navigateToSection(section: NavSection) {
+    setProgrammeReturnInstitutionId(null)
+    navigateHash(`#/${section}`)
+  }
+
+  function openInstitution(institutionId: string) {
+    setProgrammeReturnInstitutionId(null)
+    navigateHash(`#/institutions/${encodeURIComponent(institutionId)}`)
+  }
+
+  function openProgrammeFromList(programmeId: string) {
+    setProgrammeReturnInstitutionId(null)
+    navigateHash(`#/programmes/${encodeURIComponent(programmeId)}`)
+  }
+
+  function openProgrammeFromInstitution(programmeId: string) {
+    setProgrammeReturnInstitutionId(route.institutionId)
+    navigateHash(`#/programmes/${encodeURIComponent(programmeId)}`)
+  }
+
+  function handleProgrammeBack() {
+    if (programmeReturnInstitutionId) {
+      const targetId = programmeReturnInstitutionId
+      setProgrammeReturnInstitutionId(null)
+      navigateHash(`#/institutions/${encodeURIComponent(targetId)}`)
+    } else {
+      navigateHash('#/programmes')
+    }
+  }
 
   function toggleTheme() {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))
@@ -141,6 +247,7 @@ export default function App() {
     return <LoginPage theme={theme} onToggleTheme={toggleTheme} />
   }
 
+  const activeNav = route.section
   const userInitial = (session.user.email ?? 'U').charAt(0).toUpperCase()
   const visibleNavItems =
     role === 'admin'
@@ -164,7 +271,7 @@ export default function App() {
           <Tooltip label={`${BRAND_NAME} — Overview`} side="right">
             <button
               type="button"
-              onClick={() => setActiveNav('overview')}
+              onClick={() => navigateToSection('overview')}
               aria-label={`${BRAND_NAME} Overview`}
               className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-2xl bg-white p-1.5 shadow-sm transition hover:opacity-90"
             >
@@ -184,7 +291,7 @@ export default function App() {
                 <Tooltip key={item.id} label={item.label} side="right">
                   <button
                     type="button"
-                    onClick={() => setActiveNav(item.id)}
+                    onClick={() => navigateToSection(item.id)}
                     aria-label={item.label}
                     aria-current={isActive ? 'page' : undefined}
                     className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full transition"
@@ -235,11 +342,11 @@ export default function App() {
         <header className="mb-6 flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
           <div>
             <h1
-              className="text-2xl font-bold tracking-tight sm:text-3xl"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              School Database
-            </h1>
+  className="text-xl font-bold leading-tight tracking-tight sm:text-2xl"
+  style={{ color: 'var(--text-primary)' }}
+>
+  Africa Wesleyan Theological Education Association
+</h1>
             <p className="mt-1.5 text-xs" style={{ color: 'var(--text-muted)' }}>
               {session.user.email} · Role:{' '}
               <span className="font-semibold uppercase" style={{ color: 'var(--accent)' }}>
@@ -295,13 +402,13 @@ export default function App() {
 
         {/* Working Horizontal Pill Tabs (synced with left rail) */}
         <nav aria-label="Section tabs" className="mb-6 flex flex-wrap items-center gap-2">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const isActive = activeNav === item.id
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveNav(item.id)}
+                onClick={() => navigateToSection(item.id)}
                 className="cursor-pointer rounded-full px-4 py-1.5 text-xs font-semibold transition"
                 style={{
                   backgroundColor: isActive ? 'var(--accent)' : 'var(--bg-card)',
@@ -318,18 +425,46 @@ export default function App() {
         {roleError && <div className="emis-alert-error mb-5">Could not load role: {roleError}</div>}
 
         {activeNav === 'overview' && (
-          <OverviewPage key={refreshKey} role={role} onNavigate={setActiveNav} />
+          <OverviewPage key={refreshKey} role={role} onNavigate={navigateToSection} onOpenInstitution={openInstitution} />
         )}
-        {activeNav === 'directory' && <InstitutionsPage key={refreshKey} role={role} />}
-        {activeNav === 'programmes' && <ProgrammesPage key={refreshKey} role={role} />}
+        {activeNav === 'directory' && !route.institutionId && (
+          <InstitutionsPage key={refreshKey} role={role} onOpenInstitution={openInstitution} />
+        )}
+        {activeNav === 'directory' && route.institutionId && (
+          <InstitutionDetailPage
+            key={`${refreshKey}-${route.institutionId}`}
+            institutionId={route.institutionId}
+            role={role}
+            onBack={() => navigateHash('#/directory')}
+            onOpenProgramme={openProgrammeFromInstitution}
+          />
+        )}
+        {activeNav === 'programmes' && !route.programmeId && (
+          <ProgrammesPage key={refreshKey} role={role} onOpenProgramme={openProgrammeFromList} />
+        )}
+        {activeNav === 'programmes' && route.programmeId && (
+          <ProgrammeDetailPage
+            key={`${refreshKey}-${route.programmeId}`}
+            programmeId={route.programmeId}
+            role={role}
+            backLabel={
+              programmeReturnInstitutionId ? 'Back to Institution' : 'Back to Programmes'
+            }
+            onBack={handleProgrammeBack}
+            onOpenInstitution={openInstitution}
+          />
+        )}
         {activeNav === 'leaders' && <LeadersPage key={refreshKey} role={role} />}
         {activeNav === 'accreditations' && <AccreditationsPage key={refreshKey} role={role} />}
         {activeNav === 'teachers' && <TeachersPage key={refreshKey} role={role} />}
+        {activeNav === 'students' && (
+          <StudentsPage key={refreshKey} role={role} onOpenInstitution={openInstitution} />
+        )}
         {activeNav === 'users' && role === 'admin' && (
           <UsersPage key={refreshKey} currentUserId={session.user.id} />
         )}
         {activeNav === 'users' && role !== 'admin' && (
-          <OverviewPage key={refreshKey} role={role} onNavigate={setActiveNav} />
+          <OverviewPage key={refreshKey} role={role} onNavigate={navigateToSection} onOpenInstitution={openInstitution} />
         )}
       </main>
     </div>
