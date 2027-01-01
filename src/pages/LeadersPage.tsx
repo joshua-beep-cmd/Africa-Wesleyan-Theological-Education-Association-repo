@@ -5,6 +5,7 @@ import {
   LEADER_ROLE_LABELS,
   createSignedPhotoMap,
   getInitials,
+  getQualifications,
   isMissingPhotoColumnError,
   unwrapOne,
   validatePhotoFile,
@@ -39,7 +40,7 @@ type FormState = {
   institution_id: string
   role: LeaderRole
   full_name: string
-  highest_qualification: string
+  qualifications: string[]
   email: string
   phone: string
 }
@@ -52,7 +53,7 @@ const emptyForm: FormState = {
   institution_id: '',
   role: 'principal',
   full_name: '',
-  highest_qualification: '',
+  qualifications: [],
   email: '',
   phone: '',
 }
@@ -100,7 +101,7 @@ function parsePhoneForEdit(
 }
 
 export default function LeadersPage({ role }: { role: string | null }) {
-  const canEdit = role === 'admin' || role === 'editor'
+  const canEdit = role === 'admin'
   const canDelete = role === 'admin'
 
   const [leaders, setLeaders] = useState<LeaderRecord[]>([])
@@ -120,6 +121,7 @@ export default function LeadersPage({ role }: { role: string | null }) {
   const [viewing, setViewing] = useState<LeaderRecord | null>(null)
   const [editing, setEditing] = useState<LeaderRecord | null>(null)
   const [form, setForm] = useState<FormState>(emptyForm)
+  const [qualificationDraft, setQualificationDraft] = useState('')
   const [phoneCountry, setPhoneCountry] = useState('')
 
   const [photoFile, setPhotoFile] = useState<File | null>(null)
@@ -145,14 +147,14 @@ export default function LeadersPage({ role }: { role: string | null }) {
 
     const peopleWithPhoto = await supabase
       .from('persons')
-      .select('person_id, full_name, highest_qualification, email, phone, photo_path')
+      .select('person_id, full_name, highest_qualification, qualifications, email, phone, photo_path')
       .order('full_name', { ascending: true })
 
     if (peopleWithPhoto.error && isMissingPhotoColumnError(peopleWithPhoto.error.message)) {
       missingCol = true
       const peopleFallback = await supabase
         .from('persons')
-        .select('person_id, full_name, highest_qualification, email, phone')
+        .select('person_id, full_name, highest_qualification, qualifications, email, phone')
         .order('full_name', { ascending: true })
       peopleData = (peopleFallback.data as PersonRow[]) ?? []
       peopleError = peopleFallback.error?.message ?? null
@@ -167,7 +169,7 @@ export default function LeadersPage({ role }: { role: string | null }) {
     const leaderWithPhoto = await supabase
       .from('institution_leaders')
       .select(
-        'leader_id, institution_id, person_id, role, institutions(name, country), persons(person_id, full_name, highest_qualification, email, phone, photo_path)'
+        'leader_id, institution_id, person_id, role, institutions(name, country), persons(person_id, full_name, highest_qualification, qualifications, email, phone, photo_path)'
       )
       .order('created_at', { ascending: false })
 
@@ -176,7 +178,7 @@ export default function LeadersPage({ role }: { role: string | null }) {
       const leaderFallback = await supabase
         .from('institution_leaders')
         .select(
-          'leader_id, institution_id, person_id, role, institutions(name, country), persons(person_id, full_name, highest_qualification, email, phone)'
+          'leader_id, institution_id, person_id, role, institutions(name, country), persons(person_id, full_name, highest_qualification, qualifications, email, phone)'
         )
         .order('created_at', { ascending: false })
       leaderData = (leaderFallback.data as LeaderRecord[]) ?? []
@@ -281,6 +283,7 @@ export default function LeadersPage({ role }: { role: string | null }) {
         setModalOpen(false)
         setEditing(null)
         setForm(emptyForm)
+        setQualificationDraft('')
         setPhoneCountry('')
         setPhotoFile(null)
         setPreviewUrl(null)
@@ -299,9 +302,11 @@ export default function LeadersPage({ role }: { role: string | null }) {
       if (!q) return true
       const person = unwrapOne(l.persons)
       const inst = unwrapOne(l.institutions)
+      const quals = getQualifications(person)
       return (
         (person?.full_name ?? '').toLowerCase().includes(q) ||
         (person?.email ?? '').toLowerCase().includes(q) ||
+        quals.some((qual) => qual.toLowerCase().includes(q)) ||
         LEADER_ROLE_LABELS[l.role].toLowerCase().includes(q) ||
         (inst?.name ?? '').toLowerCase().includes(q)
       )
@@ -316,6 +321,25 @@ export default function LeadersPage({ role }: { role: string | null }) {
   function getPhotoUrl(photoPath: string | null | undefined): string | null {
     if (!photoPath || brokenImages[photoPath]) return null
     return signedUrls[photoPath] ?? null
+  }
+
+  function addQualification() {
+    const trimmed = qualificationDraft.trim()
+    if (!trimmed) return
+    setForm((prev) => {
+      if (prev.qualifications.some((q) => q.toLowerCase() === trimmed.toLowerCase())) {
+        return prev
+      }
+      return { ...prev, qualifications: [...prev.qualifications, trimmed] }
+    })
+    setQualificationDraft('')
+  }
+
+  function removeQualification(value: string) {
+    setForm((prev) => ({
+      ...prev,
+      qualifications: prev.qualifications.filter((q) => q !== value),
+    }))
   }
 
   function handleSelectFile(e: ChangeEvent<HTMLInputElement>) {
@@ -340,11 +364,12 @@ export default function LeadersPage({ role }: { role: string | null }) {
     setPhotoFile(null)
     setPreviewUrl(null)
     setRemoveExistingPhoto(false)
+    setQualificationDraft('')
     setForm((prev) => ({
       ...prev,
       existing_person_id: personId,
       full_name: match?.full_name ?? '',
-      highest_qualification: match?.highest_qualification ?? '',
+      qualifications: getQualifications(match),
       email: match?.email ?? '',
       phone: parsed.local,
     }))
@@ -358,6 +383,7 @@ export default function LeadersPage({ role }: { role: string | null }) {
       ...emptyForm,
       institution_id: defaultInstitutionId,
     })
+    setQualificationDraft('')
     setPhoneCountry(getInstitutionCountry(defaultInstitutionId))
     setPhotoFile(null)
     setPreviewUrl(null)
@@ -381,10 +407,11 @@ export default function LeadersPage({ role }: { role: string | null }) {
       institution_id: leader.institution_id,
       role: leader.role,
       full_name: person?.full_name ?? '',
-      highest_qualification: person?.highest_qualification ?? '',
+      qualifications: getQualifications(person),
       email: person?.email ?? '',
       phone: parsed.local,
     })
+    setQualificationDraft('')
     setPhoneCountry(parsed.country)
     setPhotoFile(null)
     setPreviewUrl(null)
@@ -397,6 +424,7 @@ export default function LeadersPage({ role }: { role: string | null }) {
     setModalOpen(false)
     setEditing(null)
     setForm(emptyForm)
+    setQualificationDraft('')
     setPhoneCountry('')
     setPhotoFile(null)
     setPreviewUrl(null)
@@ -422,12 +450,19 @@ export default function LeadersPage({ role }: { role: string | null }) {
 
     setSaving(true)
 
+    const draft = qualificationDraft.trim()
+    const finalQualifications =
+      draft && !form.qualifications.some((q) => q.toLowerCase() === draft.toLowerCase())
+        ? [...form.qualifications, draft]
+        : form.qualifications
+
     let targetPersonId = editing ? editing.person_id : form.existing_person_id
     let previousPhotoPath: string | null = null
 
     const personPayload = {
       full_name: form.full_name.trim(),
-      highest_qualification: form.highest_qualification.trim() || null,
+      qualifications: finalQualifications,
+      highest_qualification: finalQualifications[0] ?? null, // keep legacy column in sync
       email: form.email.trim() || null,
       phone: formatInternationalPhone(getDialCodeForCountry(phoneCountry), form.phone) || null,
     }
@@ -635,7 +670,7 @@ export default function LeadersPage({ role }: { role: string | null }) {
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search name or email..."
+              placeholder="Search name, email, or qualification..."
               className="emis-input py-1.5 text-xs sm:w-56"
             />
           </div>
@@ -658,6 +693,7 @@ export default function LeadersPage({ role }: { role: string | null }) {
               const inst = unwrapOne(leader.institutions)
               const photoSrc = getPhotoUrl(person?.photo_path)
               const displayName = person?.full_name ?? 'Unnamed Leader'
+              const quals = getQualifications(person)
 
               return (
                 <div
@@ -716,13 +752,22 @@ export default function LeadersPage({ role }: { role: string | null }) {
                       <p className="truncate text-xs" style={{ color: 'var(--text-muted)' }}>
                         {inst?.name ?? '—'}
                       </p>
-                      {person?.highest_qualification && (
-                        <p
-                          className="mt-1 truncate text-[11px]"
-                          style={{ color: 'var(--text-secondary)' }}
-                        >
-                          {person.highest_qualification}
-                        </p>
+                      {quals.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {quals.map((qual, idx) => (
+                            <span
+                              key={`${qual}-${idx}`}
+                              className="inline-block rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                              style={{
+                                backgroundColor: 'var(--bg-card)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-secondary)',
+                              }}
+                            >
+                              {qual}
+                            </span>
+                          ))}
+                        </div>
                       )}
                     </div>
                   </button>
@@ -779,6 +824,7 @@ export default function LeadersPage({ role }: { role: string | null }) {
           const inst = unwrapOne(viewing.institutions)
           const photoSrc = getPhotoUrl(person?.photo_path)
           const displayName = person?.full_name ?? 'Unnamed Leader'
+          const quals = getQualifications(person)
 
           return (
             <div
@@ -850,10 +896,29 @@ export default function LeadersPage({ role }: { role: string | null }) {
                     className="grid grid-cols-1 gap-2 rounded-2xl p-4 text-xs"
                     style={{ backgroundColor: 'var(--bg-input)' }}
                   >
-                    <div className="flex justify-between gap-2">
-                      <dt style={{ color: 'var(--text-muted)' }}>Qualification</dt>
-                      <dd className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                        {person?.highest_qualification ?? '—'}
+                    <div className="flex items-start justify-between gap-3">
+                      <dt className="shrink-0" style={{ color: 'var(--text-muted)' }}>
+                        Qualifications
+                      </dt>
+                      <dd
+                        className="flex flex-wrap justify-end gap-1 font-medium"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {quals.length > 0
+                          ? quals.map((qual, idx) => (
+                              <span
+                                key={`${qual}-${idx}`}
+                                className="inline-block rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                                style={{
+                                  backgroundColor: 'var(--bg-card)',
+                                  borderColor: 'var(--border-subtle)',
+                                  color: 'var(--text-secondary)',
+                                }}
+                              >
+                                {qual}
+                              </span>
+                            ))
+                          : '—'}
                       </dd>
                     </div>
                     <div className="flex justify-between gap-2">
@@ -1018,10 +1083,11 @@ export default function LeadersPage({ role }: { role: string | null }) {
                         personMode: 'new',
                         existing_person_id: '',
                         full_name: '',
-                        highest_qualification: '',
+                        qualifications: [],
                         email: '',
                         phone: '',
                       }))
+                      setQualificationDraft('')
                       setPhoneCountry(getInstitutionCountry(form.institution_id))
                       setPhotoFile(null)
                       setPreviewUrl(null)
@@ -1037,7 +1103,10 @@ export default function LeadersPage({ role }: { role: string | null }) {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setForm((prev) => ({ ...prev, personMode: 'existing' }))}
+                    onClick={() => {
+                      setQualificationDraft('')
+                      setForm((prev) => ({ ...prev, personMode: 'existing' }))
+                    }}
                     className={
                       form.personMode === 'existing'
                         ? 'emis-btn-primary py-1.5 text-xs'
@@ -1145,16 +1214,56 @@ export default function LeadersPage({ role }: { role: string | null }) {
                     className="mb-1.5 block text-xs font-semibold"
                     style={{ color: 'var(--text-secondary)' }}
                   >
-                    Highest Qualification
+                    Qualifications & Degrees
                   </label>
-                  <input
-                    value={form.highest_qualification}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, highest_qualification: e.target.value }))
-                    }
-                    placeholder="e.g. PhD Theology"
-                    className="emis-input"
-                  />
+                  <div className="flex gap-2">
+                    <input
+                      value={qualificationDraft}
+                      onChange={(e) => setQualificationDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          addQualification()
+                        }
+                      }}
+                      placeholder="e.g. PhD Theology — press Enter or click Add"
+                      className="emis-input"
+                    />
+                    <button
+                      type="button"
+                      onClick={addQualification}
+                      className="emis-btn-secondary shrink-0"
+                    >
+                      Add
+                    </button>
+                  </div>
+                  <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    Add the highest or primary qualification first.
+                  </p>
+                  {form.qualifications.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {form.qualifications.map((qual, idx) => (
+                        <span
+                          key={`${qual}-${idx}`}
+                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium"
+                          style={{
+                            backgroundColor: 'var(--badge-bg)',
+                            color: 'var(--badge-text)',
+                          }}
+                        >
+                          {qual}
+                          <button
+                            type="button"
+                            onClick={() => removeQualification(qual)}
+                            aria-label={`Remove ${qual}`}
+                            className="cursor-pointer rounded-full p-0.5 opacity-70 transition hover:opacity-100"
+                          >
+                            <CloseIcon className="h-3 w-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="sm:col-span-2">
@@ -1190,8 +1299,8 @@ export default function LeadersPage({ role }: { role: string | null }) {
 
               {(editing || form.personMode === 'existing') && (
                 <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  Changes to name, contact info, or photo update this person across all roles
-                  (Leaders & Teachers).
+                  Changes to name, qualifications, contact info, or photo update this person across
+                  all roles (Leaders & Teachers).
                 </p>
               )}
 

@@ -28,7 +28,7 @@ const emptyForm: FormState = {
 }
 
 export default function AccreditationsPage({ role }: { role: string | null }) {
-  const canEdit = role === 'admin' || role === 'editor'
+  const canEdit = role === 'admin'
   const canDelete = role === 'admin'
 
   const [rows, setRows] = useState<AccreditationRow[]>([])
@@ -38,6 +38,7 @@ export default function AccreditationsPage({ role }: { role: string | null }) {
   const [error, setError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [scopeFilter, setScopeFilter] = useState<'all' | 'institution' | 'programme'>('all')
+  const [institutionFilter, setInstitutionFilter] = useState('all')
 
   const [modalOpen, setModalOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -117,6 +118,7 @@ export default function AccreditationsPage({ role }: { role: string | null }) {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return rows.filter((r) => {
+      if (institutionFilter !== 'all' && r.institution_id !== institutionFilter) return false
       if (scopeFilter === 'institution' && r.programme_id !== null) return false
       if (scopeFilter === 'programme' && r.programme_id === null) return false
       if (!q) return true
@@ -129,19 +131,21 @@ export default function AccreditationsPage({ role }: { role: string | null }) {
         progName.toLowerCase().includes(q)
       )
     })
-  }, [rows, search, scopeFilter])
+  }, [rows, search, scopeFilter, institutionFilter])
 
   const matchingProgrammes = useMemo(
     () => programmes.filter((p) => p.institution_id === form.institution_id),
     [programmes, form.institution_id]
   )
 
-  function openNewModal() {
-    setEditingId(null)
-    setForm({ ...emptyForm, institution_id: institutions[0]?.institution_id ?? '' })
-    setError(null)
-    setModalOpen(true)
-  }
+function openNewModal() {
+  setEditingId(null)
+  const defaultInstitution =
+    institutionFilter !== 'all' ? institutionFilter : (institutions[0]?.institution_id ?? '')
+  setForm({ ...emptyForm, institution_id: defaultInstitution })
+  setError(null)
+  setModalOpen(true)
+}
 
   function startEdit(row: AccreditationRow) {
     setEditingId(row.accreditation_id)
@@ -242,6 +246,18 @@ export default function AccreditationsPage({ role }: { role: string | null }) {
           </span>
 
           <div className="flex flex-col gap-2 sm:flex-row">
+            <select
+  value={institutionFilter}
+  onChange={(e) => setInstitutionFilter(e.target.value)}
+  className="emis-input py-1.5 text-xs sm:w-52"
+>
+  <option value="all">All Institutions</option>
+  {institutions.map((i) => (
+    <option key={i.institution_id} value={i.institution_id}>
+      {i.name}
+    </option>
+  ))}
+</select>
             <select
               value={scopeFilter}
               onChange={(e) =>

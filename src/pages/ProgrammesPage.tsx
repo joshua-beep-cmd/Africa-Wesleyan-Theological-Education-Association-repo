@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState, type SyntheticEvent } from 'react'
 import { supabase } from '../lib/supabase'
-import { unwrapOne, type InstitutionOption } from '../lib/types'
+import {
+  DELIVERY_MODE_LABELS,
+  DELIVERY_MODE_OPTIONS,
+  unwrapOne,
+  type DeliveryMode,
+  type InstitutionOption,
+} from '../lib/types'
 import { ArrowUpRightIcon, CloseIcon, PlusIcon } from '../components/Icons'
 
 type JoinedInstitution = {
@@ -18,6 +24,7 @@ type ProgrammeRow = {
   tuition_fee: number | null
   currency_code: string | null
   last_revised_on?: string | null
+  delivery_modes?: DeliveryMode[]
   institutions: JoinedInstitution | JoinedInstitution[] | null
 }
 
@@ -29,6 +36,7 @@ type FormState = {
   tuition_fee: string
   currency_code: string
   last_revised_on: string
+  delivery_modes: DeliveryMode[]
 }
 
 const emptyForm: FormState = {
@@ -39,6 +47,7 @@ const emptyForm: FormState = {
   tuition_fee: '',
   currency_code: '',
   last_revised_on: '',
+  delivery_modes: [],
 }
 
 function isMissingRelationError(message: string | undefined): boolean {
@@ -84,7 +93,7 @@ async function fetchProgrammesData(): Promise<{
     supabase
       .from('programmes')
       .select(
-        'programme_id, institution_id, name, qualification, duration_months, tuition_fee, currency_code, last_revised_on, institutions(institution_id, name, country)'
+        'programme_id, institution_id, name, qualification, duration_months, tuition_fee, currency_code, last_revised_on, delivery_modes, institutions(institution_id, name, country)'
       )
       .order('name', { ascending: true }),
     supabase
@@ -103,7 +112,7 @@ async function fetchProgrammesData(): Promise<{
     const fallback = await supabase
       .from('programmes')
       .select(
-        'programme_id, institution_id, name, qualification, duration_months, tuition_fee, currency_code, institutions(institution_id, name, country)'
+        'programme_id, institution_id, name, qualification, duration_months, tuition_fee, currency_code, delivery_modes, institutions(institution_id, name, country)'
       )
       .order('name', { ascending: true })
     programmes = (fallback.data as ProgrammeRow[]) ?? []
@@ -222,15 +231,27 @@ export default function ProgrammesPage({
         prog.name.toLowerCase().includes(q) ||
         (prog.qualification ?? '').toLowerCase().includes(q) ||
         (inst?.name ?? '').toLowerCase().includes(q) ||
-        (inst?.country ?? '').toLowerCase().includes(q)
+        (inst?.country ?? '').toLowerCase().includes(q) ||
+        (prog.delivery_modes ?? []).some((m) =>
+          DELIVERY_MODE_LABELS[m]?.toLowerCase().includes(q)
+        )
       )
     })
   }, [programmes, search, institutionFilter])
 
   const editingHasCourses = editing ? (courseCounts[editing.programme_id] ?? 0) > 0 : false
 
-  function handleChange(field: keyof FormState, value: string) {
+  function handleChange(field: Exclude<keyof FormState, 'delivery_modes'>, value: string) {
     setForm((prev) => ({ ...prev, [field]: value }))
+  }
+
+  function toggleDeliveryMode(mode: DeliveryMode) {
+    setForm((prev) => ({
+      ...prev,
+      delivery_modes: prev.delivery_modes.includes(mode)
+        ? prev.delivery_modes.filter((m) => m !== mode)
+        : [...prev.delivery_modes, mode],
+    }))
   }
 
   function openNewModal() {
@@ -253,6 +274,7 @@ export default function ProgrammesPage({
       tuition_fee: prog.tuition_fee !== null ? String(prog.tuition_fee) : '',
       currency_code: prog.currency_code ?? '',
       last_revised_on: prog.last_revised_on ?? '',
+      delivery_modes: prog.delivery_modes ?? [],
     })
     setError(null)
     setModalOpen(true)
@@ -318,6 +340,7 @@ export default function ProgrammesPage({
       duration_months: number | null
       tuition_fee: number | null
       currency_code: string | null
+      delivery_modes: DeliveryMode[]
       last_revised_on?: string | null
     } = {
       institution_id: form.institution_id,
@@ -326,6 +349,7 @@ export default function ProgrammesPage({
       duration_months: durationMonths,
       tuition_fee: tuitionFee,
       currency_code: currencyCode,
+      delivery_modes: form.delivery_modes,
     }
 
     if (!lastRevisedColumnMissing) {
@@ -448,7 +472,7 @@ export default function ProgrammesPage({
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search programme, qualification..."
+              placeholder="Search programme, qualification, mode..."
               className="emis-input py-1.5 text-xs sm:w-64"
             />
           </div>
@@ -475,6 +499,7 @@ export default function ProgrammesPage({
                   <th className="rounded-l-xl px-4 py-2.5 font-semibold">Programme</th>
                   <th className="px-4 py-2.5 font-semibold">Institution</th>
                   <th className="px-4 py-2.5 font-semibold">Courses</th>
+                  <th className="px-4 py-2.5 font-semibold">Delivery Modes</th>
                   <th className="px-4 py-2.5 font-semibold">Duration</th>
                   <th className="px-4 py-2.5 font-semibold whitespace-nowrap">Last Revised</th>
                   <th className="px-4 py-2.5 text-right font-semibold">Tuition</th>
@@ -488,6 +513,7 @@ export default function ProgrammesPage({
                   const inst = unwrapOne(prog.institutions)
                   const count = courseCounts[prog.programme_id] ?? 0
                   const revisedLabel = formatRevisionDate(prog.last_revised_on)
+                  const modes = prog.delivery_modes ?? []
                   return (
                     <tr
                       key={prog.programme_id}
@@ -537,6 +563,28 @@ export default function ProgrammesPage({
                             ? '—'
                             : `${count} ${count === 1 ? 'course' : 'courses'}`}
                         </span>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        {modes.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {modes.map((mode) => (
+                              <span
+                                key={mode}
+                                className="inline-block rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap"
+                                style={{
+                                  backgroundColor: 'var(--badge-bg)',
+                                  color: 'var(--badge-text)',
+                                }}
+                              >
+                                {DELIVERY_MODE_LABELS[mode] ?? mode}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                            —
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
                         {prog.duration_months ? `${prog.duration_months} months` : '—'}
@@ -690,6 +738,41 @@ export default function ProgrammesPage({
                     placeholder="e.g. B.Th., Diploma, Certificate"
                     className="emis-input"
                   />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label
+                    className="mb-1.5 block text-xs font-semibold"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    Delivery Modes
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {DELIVERY_MODE_OPTIONS.map((mode) => {
+                      const selected = form.delivery_modes.includes(mode)
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => toggleDeliveryMode(mode)}
+                          aria-pressed={selected}
+                          className="cursor-pointer rounded-full px-3 py-1 text-xs font-semibold transition"
+                          style={{
+                            backgroundColor: selected ? 'var(--accent)' : 'var(--bg-input)',
+                            color: selected ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                            border: selected
+                              ? '1px solid var(--accent)'
+                              : '1px solid var(--border-subtle)',
+                          }}
+                        >
+                          {DELIVERY_MODE_LABELS[mode]}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    Optional — select all modes offered for this programme.
+                  </p>
                 </div>
 
                 <div>

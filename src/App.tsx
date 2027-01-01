@@ -6,6 +6,7 @@ import {
   AwardIcon,
   BookIcon,
   BuildingIcon,
+  FileTextIcon,
   GraduationCapIcon,
   GridIcon,
   LogOutIcon,
@@ -27,6 +28,7 @@ import LeadersPage from './pages/LeadersPage'
 import AccreditationsPage from './pages/AccreditationsPage'
 import TeachersPage from './pages/TeachersPage'
 import StudentsPage from './pages/StudentsPage'
+import ReportsPage from './pages/ReportsPage'
 import UsersPage from './pages/UsersPage'
 
 const BRAND_NAME = 'African Wesleyan Theological Education Association'
@@ -43,6 +45,7 @@ const NAV_ITEMS: Array<{
   { id: 'accreditations', label: 'Accreditations', icon: AwardIcon },
   { id: 'teachers', label: 'Teachers', icon: UsersIcon },
   { id: 'students', label: 'Students', icon: GraduationCapIcon },
+  { id: 'reports', label: 'Reports', icon: FileTextIcon },
 ]
 
 type RouteState = {
@@ -59,6 +62,7 @@ const VALID_SECTIONS = new Set<NavSection>([
   'accreditations',
   'teachers',
   'students',
+  'reports',
   'users',
 ])
 
@@ -261,7 +265,7 @@ export default function App() {
     >
       {/* Slim Dark Icon Rail (sticky so it stays pinned while scrolling; z-30 & no overflow-hidden so tooltips never clip) */}
       <aside
-        className="sticky top-0 z-30 flex h-screen w-20 shrink-0 flex-col items-center justify-between border-r py-5"
+        className="no-print sticky top-0 z-30 flex h-screen w-20 shrink-0 flex-col items-center justify-between border-r py-5"
         style={{
           backgroundColor: 'var(--rail-bg)',
           borderColor: 'var(--rail-border)',
@@ -356,7 +360,7 @@ export default function App() {
           </div>
 
           {/* Right Utility Icon Group with Hover Tooltips */}
-          <div className="flex items-center gap-2.5">
+          <div className="no-print flex items-center gap-2.5">
             <Tooltip label="Refresh current view" side="bottom" align="end">
               <button
                 type="button"
@@ -401,7 +405,7 @@ export default function App() {
         </header>
 
         {/* Working Horizontal Pill Tabs (synced with left rail) */}
-        <nav aria-label="Section tabs" className="mb-6 flex flex-wrap items-center gap-2">
+        <nav aria-label="Section tabs" className="no-print mb-6 flex flex-wrap items-center gap-2">
           {visibleNavItems.map((item) => {
             const isActive = activeNav === item.id
             return (
@@ -460,6 +464,13 @@ export default function App() {
         {activeNav === 'students' && (
           <StudentsPage key={refreshKey} role={role} onOpenInstitution={openInstitution} />
         )}
+        {activeNav === 'reports' && (
+  <ReportsPage
+    key={refreshKey}
+    onOpenInstitution={openInstitution}
+    onOpenProgramme={openProgrammeFromList}
+  />
+)}
         {activeNav === 'users' && role === 'admin' && (
           <UsersPage key={refreshKey} currentUserId={session.user.id} />
         )}

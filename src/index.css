@@ -227,3 +227,56 @@ body {
   padding: 0.75rem 1rem;
   font-size: 0.8125rem;
 }
+
+@media print {
+  :root,
+  [data-theme="dark"],
+  [data-theme="light"] {
+    color-scheme: light;
+    --bg-frame: #ffffff;
+    --bg-canvas: #ffffff;
+    --bg-card: #ffffff;
+    --bg-card-muted: #f8fafc;
+    --bg-input: #f8fafc;
+    --bg-table-head: #f1f5f9;
+    --bg-table-hover: #ffffff;
+    --border-subtle: #cbd5e1;
+    --border-strong: #94a3b8;
+    --text-primary: #0f172a;
+    --text-secondary: #1e293b;
+    --text-muted: #475569;
+    --badge-bg: #e2e8f0;
+    --badge-text: #0f172a;
+    --success-bg: #dcfce7;
+    --success-text: #166534;
+    --accent-soft: #dbeafe;
+    --accent-soft-text: #1e3a8a;
+    --accent-soft-muted: #1e40af;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  main {
+    padding: 0 !important;
+  }
+
+  .emis-card {
+    border-radius: 0.75rem !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+  }
+
+  .print-break-before {
+    break-before: page;
+  }
+
+  table {
+    font-size: 11px !important;
+  }
+
+  tr {
+    break-inside: avoid;
+  }
+}

@@ -183,14 +183,7 @@ export default function OverviewPage({
   }, [])
 
   const stats = useMemo(() => {
-    const countryCounts = new Map<string, number>()
-    for (const inst of institutions) {
-      const c = inst.country.trim()
-      countryCounts.set(c, (countryCounts.get(c) ?? 0) + 1)
-    }
-    const byCountry = Array.from(countryCounts.entries())
-      .map(([country, count]) => ({ country, count }))
-      .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.country.localeCompare(b.country)))
+    const countryCount = new Set(institutions.map((inst) => inst.country.trim())).size
 
     const progCountByInst = new Map<string, number>()
     for (const p of programmes) {
@@ -222,44 +215,15 @@ export default function OverviewPage({
     }
     const latestRows = Array.from(latestStatByInst.values())
     const latestYearRange = formatYearRange(latestRows.map((r) => r.academic_year))
+    const allYearRange = formatYearRange(annualStats.map((r) => r.academic_year))
 
     const maleStudents = latestRows.reduce((s, r) => s + r.male_students, 0)
     const femaleStudents = latestRows.reduce((s, r) => s + r.female_students, 0)
     const totalStudents = maleStudents + femaleStudents
-    const studentMalePct =
-      totalStudents > 0 ? Math.round((maleStudents / totalStudents) * 100) : 0
-    const studentFemalePct = totalStudents > 0 ? 100 - studentMalePct : 0
 
-    const latestMaleGraduates = latestRows.reduce((s, r) => s + r.male_graduates, 0)
-    const latestFemaleGraduates = latestRows.reduce((s, r) => s + r.female_graduates, 0)
-    const latestTotalGraduates = latestMaleGraduates + latestFemaleGraduates
-    const gradMalePct =
-      latestTotalGraduates > 0
-        ? Math.round((latestMaleGraduates / latestTotalGraduates) * 100)
-        : 0
-    const gradFemalePct = latestTotalGraduates > 0 ? 100 - gradMalePct : 0
-
+    const cumulativeMaleGraduates = annualStats.reduce((s, r) => s + r.male_graduates, 0)
+    const cumulativeFemaleGraduates = annualStats.reduce((s, r) => s + r.female_graduates, 0)
     const cumulativeGraduates = annualStats.reduce((s, r) => s + r.total_graduates, 0)
-
-    const yearMap = new Map<
-      number,
-      { year: number; schools: number; students: number; graduates: number }
-    >()
-    for (const row of annualStats) {
-      const entry = yearMap.get(row.academic_year) ?? {
-        year: row.academic_year,
-        schools: 0,
-        students: 0,
-        graduates: 0,
-      }
-      entry.schools += 1
-      entry.students += row.total_students
-      entry.graduates += row.total_graduates
-      yearMap.set(row.academic_year, entry)
-    }
-    const recentYears = Array.from(yearMap.values())
-      .sort((a, b) => b.year - a.year)
-      .slice(0, 5)
 
     const snapshot = [...institutions]
       .map((inst) => ({
@@ -277,24 +241,19 @@ export default function OverviewPage({
       .slice(0, 6)
 
     return {
-      byCountry,
+      countryCount,
       employmentCounts,
       schoolsWithLeaders,
       schoolsWithAccreditations,
       reportingSchools: latestRows.length,
       latestYearRange,
+      allYearRange,
       maleStudents,
       femaleStudents,
       totalStudents,
-      studentMalePct,
-      studentFemalePct,
-      latestMaleGraduates,
-      latestFemaleGraduates,
-      latestTotalGraduates,
-      gradMalePct,
-      gradFemalePct,
+      cumulativeMaleGraduates,
+      cumulativeFemaleGraduates,
       cumulativeGraduates,
-      recentYears,
       snapshot,
     }
   }, [institutions, programmes, leaders, teachers, accreditations, annualStats])
@@ -303,8 +262,6 @@ export default function OverviewPage({
     if (!logoPath || brokenLogos[logoPath]) return null
     return logoUrls[logoPath] ?? null
   }
-
-  const maxCountryCount = stats.byCountry[0]?.count ?? 1
 
   return (
     <div className="space-y-6">
@@ -317,7 +274,7 @@ export default function OverviewPage({
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
             {loading
               ? 'Loading network summary...'
-              : `${institutions.length} ${institutions.length === 1 ? 'institution' : 'institutions'} across ${stats.byCountry.length} ${stats.byCountry.length === 1 ? 'country' : 'countries'}${
+              : `${institutions.length} ${institutions.length === 1 ? 'institution' : 'institutions'} across ${stats.countryCount} ${stats.countryCount === 1 ? 'country' : 'countries'}${
                   stats.latestYearRange ? ` · Latest student data: ${stats.latestYearRange}` : ''
                 }`}
           </p>
@@ -373,7 +330,7 @@ export default function OverviewPage({
             className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium"
             style={{ color: 'var(--text-muted)' }}
           >
-            {stats.byCountry.length} {stats.byCountry.length === 1 ? 'country' : 'countries'}
+            {stats.countryCount} {stats.countryCount === 1 ? 'country' : 'countries'}
             <ArrowUpRightIcon className="h-3 w-3 text-blue-500" />
           </p>
         </button>
@@ -451,7 +408,7 @@ export default function OverviewPage({
         </button>
       </section>
 
-      {/* Row 2: Accreditations, Enrolled Students, Graduates */}
+      {/* Row 2: Accreditations, Latest Enrollment, Total Graduates */}
       <section className="grid gap-4 sm:grid-cols-3">
         <button
           type="button"
@@ -483,9 +440,7 @@ export default function OverviewPage({
             className="flex items-center justify-between text-xs font-semibold"
             style={{ color: 'var(--text-muted)' }}
           >
-            <span>
-              Enrolled Students {stats.latestYearRange ? `(${stats.latestYearRange})` : ''}
-            </span>
+            <span>Latest Reported Enrollment</span>
             <GraduationCapIcon className="h-4 w-4" />
           </div>
           <p className="mt-2.5 text-3xl font-bold" style={{ color: 'var(--text-primary)' }}>
@@ -497,8 +452,8 @@ export default function OverviewPage({
           </p>
           <p className="mt-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
             {stats.reportingSchools > 0
-              ? `${stats.maleStudents.toLocaleString()} M · ${stats.femaleStudents.toLocaleString()} F · ${stats.reportingSchools}/${institutions.length} reporting`
-              : 'Latest year per institution'}
+              ? `${stats.maleStudents.toLocaleString()} M · ${stats.femaleStudents.toLocaleString()} F · ${stats.reportingSchools}/${institutions.length} reporting · Years: ${stats.latestYearRange}`
+              : 'Latest recorded year per school'}
           </p>
         </button>
 
@@ -511,240 +466,25 @@ export default function OverviewPage({
             className="flex items-center justify-between text-xs font-semibold"
             style={{ color: 'var(--text-muted)' }}
           >
-            <span>Graduates {stats.latestYearRange ? `(${stats.latestYearRange})` : ''}</span>
+            <span>Total Graduates Recorded</span>
             <AwardIcon className="h-4 w-4" />
           </div>
           <p className="mt-2.5 text-3xl font-bold" style={{ color: 'var(--text-primary)' }}>
             {loading
               ? '—'
               : stats.reportingSchools > 0
-                ? stats.latestTotalGraduates.toLocaleString()
+                ? stats.cumulativeGraduates.toLocaleString()
                 : '—'}
           </p>
           <p className="mt-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
             {stats.reportingSchools > 0
-              ? stats.cumulativeGraduates !== stats.latestTotalGraduates
-                ? `${stats.latestMaleGraduates.toLocaleString()} M · ${stats.latestFemaleGraduates.toLocaleString()} F (${stats.cumulativeGraduates.toLocaleString()} cumulative)`
-                : `${stats.latestMaleGraduates.toLocaleString()} M · ${stats.latestFemaleGraduates.toLocaleString()} F`
-              : 'Latest year per institution'}
+              ? `${stats.cumulativeMaleGraduates.toLocaleString()} M · ${stats.cumulativeFemaleGraduates.toLocaleString()} F · ${stats.allYearRange}`
+              : 'Across all recorded years'}
           </p>
         </button>
       </section>
 
-      {/* Row 3: Country Breakdown & Student Gender / Yearly Totals */}
-      <section className="grid gap-5 lg:grid-cols-2">
-        <div className="emis-card p-5">
-          <div className="mb-4 flex items-center justify-between gap-2">
-            <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-              Institutions by Country
-            </h3>
-            <button
-              type="button"
-              onClick={() => onNavigate('directory')}
-              className="cursor-pointer text-xs font-semibold hover:underline"
-              style={{ color: 'var(--accent)' }}
-            >
-              Open Directory
-            </button>
-          </div>
-
-          {loading ? (
-            <p className="py-6 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
-              Loading distribution...
-            </p>
-          ) : stats.byCountry.length === 0 ? (
-            <p className="py-6 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
-              No institutions registered yet.
-            </p>
-          ) : (
-            <ul className="space-y-3">
-              {stats.byCountry.map((item) => {
-                const widthPct = Math.max(8, Math.round((item.count / maxCountryCount) * 100))
-                return (
-                  <li key={item.country} className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        {item.country}
-                      </span>
-                      <span style={{ color: 'var(--text-muted)' }}>
-                        {item.count} {item.count === 1 ? 'school' : 'schools'}
-                      </span>
-                    </div>
-                    <div
-                      className="h-2.5 w-full overflow-hidden rounded-full"
-                      style={{ backgroundColor: 'var(--bg-card-muted)' }}
-                    >
-                      <div
-                        className="h-full rounded-full"
-                        style={{
-                          width: `${widthPct}%`,
-                          backgroundColor: 'var(--accent)',
-                        }}
-                      />
-                    </div>
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-        </div>
-
-        <div className="emis-card p-5">
-          <div className="mb-4 flex items-center justify-between gap-2">
-            <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-              Student Demographics
-            </h3>
-            <button
-              type="button"
-              onClick={() => onNavigate('students')}
-              className="cursor-pointer text-xs font-semibold hover:underline"
-              style={{ color: 'var(--accent)' }}
-            >
-              Open Students
-            </button>
-          </div>
-
-          {loading ? (
-            <p className="py-6 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
-              Loading demographics...
-            </p>
-          ) : stats.reportingSchools === 0 ? (
-            <p className="py-6 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
-              No annual student records entered yet. Add counts in the <strong>Students</strong>{' '}
-              tab.
-            </p>
-          ) : (
-            <div className="space-y-5">
-              {/* Enrolled Gender Split */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    Enrolled ({stats.latestYearRange})
-                  </span>
-                  <span style={{ color: 'var(--text-muted)' }}>
-                    {stats.studentMalePct}% M · {stats.studentFemalePct}% F
-                  </span>
-                </div>
-                <div
-                  className="flex h-3 w-full overflow-hidden rounded-full"
-                  style={{ backgroundColor: 'var(--bg-card-muted)' }}
-                >
-                  <div
-                    style={{
-                      width: `${stats.studentMalePct}%`,
-                      backgroundColor: 'var(--accent)',
-                    }}
-                  />
-                  <div
-                    style={{
-                      width: `${stats.studentFemalePct}%`,
-                      backgroundColor: '#0d9488',
-                    }}
-                  />
-                </div>
-                <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  {stats.maleStudents.toLocaleString()} Male ·{' '}
-                  {stats.femaleStudents.toLocaleString()} Female
-                </p>
-              </div>
-
-              {/* Graduates Gender Split */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    Graduates ({stats.latestYearRange})
-                  </span>
-                  <span style={{ color: 'var(--text-muted)' }}>
-                    {stats.latestTotalGraduates > 0
-                      ? `${stats.gradMalePct}% M · ${stats.gradFemalePct}% F`
-                      : 'No graduates recorded'}
-                  </span>
-                </div>
-                {stats.latestTotalGraduates > 0 && (
-                  <>
-                    <div
-                      className="flex h-3 w-full overflow-hidden rounded-full"
-                      style={{ backgroundColor: 'var(--bg-card-muted)' }}
-                    >
-                      <div
-                        style={{
-                          width: `${stats.gradMalePct}%`,
-                          backgroundColor: 'var(--accent)',
-                        }}
-                      />
-                      <div
-                        style={{
-                          width: `${stats.gradFemalePct}%`,
-                          backgroundColor: '#0d9488',
-                        }}
-                      />
-                    </div>
-                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      {stats.latestMaleGraduates.toLocaleString()} Male ·{' '}
-                      {stats.latestFemaleGraduates.toLocaleString()} Female
-                    </p>
-                  </>
-                )}
-              </div>
-
-              {/* Recent Years Compact Table */}
-              {stats.recentYears.length > 0 && (
-                <div
-                  className="overflow-hidden rounded-xl border"
-                  style={{ borderColor: 'var(--border-subtle)' }}
-                >
-                  <table className="w-full text-left text-xs">
-                    <thead
-                      className="text-[10px] uppercase tracking-wider"
-                      style={{
-                        backgroundColor: 'var(--bg-table-head)',
-                        color: 'var(--text-muted)',
-                      }}
-                    >
-                      <tr>
-                        <th className="px-3 py-2 font-semibold">Year</th>
-                        <th className="px-3 py-2 font-semibold">Schools</th>
-                        <th className="px-3 py-2 text-right font-semibold">Enrolled</th>
-                        <th className="px-3 py-2 text-right font-semibold">Graduated</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {stats.recentYears.map((yr) => (
-                        <tr
-                          key={yr.year}
-                          className="border-t"
-                          style={{ borderColor: 'var(--border-subtle)' }}
-                        >
-                          <td className="px-3 py-2 font-bold" style={{ color: 'var(--text-primary)' }}>
-                            {yr.year}
-                          </td>
-                          <td className="px-3 py-2" style={{ color: 'var(--text-secondary)' }}>
-                            {yr.schools}
-                          </td>
-                          <td
-                            className="px-3 py-2 text-right font-semibold"
-                            style={{ color: 'var(--text-primary)' }}
-                          >
-                            {yr.students.toLocaleString()}
-                          </td>
-                          <td
-                            className="px-3 py-2 text-right font-semibold"
-                            style={{ color: 'var(--text-primary)' }}
-                          >
-                            {yr.graduates.toLocaleString()}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Row 4: Faculty Mix & Institution Snapshot */}
+      {/* Row 3: Faculty Mix & Institution Snapshot */}
       <section className="grid gap-5 lg:grid-cols-2">
         <div className="emis-card p-5">
           <div className="mb-4 flex items-center justify-between gap-2">
@@ -889,7 +629,7 @@ export default function OverviewPage({
                             {latestStat ? latestStat.total_students.toLocaleString() : '—'}
                           </p>
                           <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                            {latestStat ? `${latestStat.academic_year} enrolled` : 'No stats'}
+                            {latestStat ? `As of ${latestStat.academic_year}` : 'No stats'}
                           </p>
                         </div>
                       </button>

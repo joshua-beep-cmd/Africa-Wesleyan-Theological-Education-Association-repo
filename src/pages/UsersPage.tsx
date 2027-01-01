@@ -25,7 +25,7 @@ type AddFormState = {
   role: AppRole
 }
 
-const ROLE_OPTIONS: AppRole[] = ['viewer', 'editor', 'admin']
+const ROLE_OPTIONS: AppRole[] = ['viewer', 'admin']
 
 const emptyForm: AddFormState = {
   mode: 'create',
@@ -153,16 +153,14 @@ export default function UsersPage({ currentUserId }: { currentUserId: string }) 
   }, [modalOpen])
 
   const counts = useMemo(() => {
-    let admins = 0
-    let editors = 0
-    let viewers = 0
-    for (const u of users) {
-      if (u.role === 'admin') admins += 1
-      else if (u.role === 'editor') editors += 1
-      else if (u.role === 'viewer') viewers += 1
-    }
-    return { total: users.length, admins, editors, viewers }
-  }, [users])
+  let admins = 0
+  let viewers = 0
+  for (const u of users) {
+    if (u.role === 'admin') admins += 1
+    else if (u.role === 'viewer') viewers += 1
+  }
+  return { total: users.length, admins, viewers }
+}, [users])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -366,11 +364,10 @@ export default function UsersPage({ currentUserId }: { currentUserId: string }) 
       )}
 
       {/* Summary Row */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
         {[
           { label: 'Total Accounts', value: counts.total, soft: true },
           { label: 'Admins', value: counts.admins, soft: false },
-          { label: 'Editors', value: counts.editors, soft: false },
           { label: 'Viewers', value: counts.viewers, soft: false },
         ].map((card) => (
           <div
@@ -417,7 +414,6 @@ export default function UsersPage({ currentUserId }: { currentUserId: string }) 
             >
               <option value="all">All Roles</option>
               <option value="admin">Admins</option>
-              <option value="editor">Editors</option>
               <option value="viewer">Viewers</option>
               <option value="none">No Role</option>
             </select>
@@ -750,7 +746,6 @@ export default function UsersPage({ currentUserId }: { currentUserId: string }) 
                     className="emis-input"
                   >
                     <option value="viewer">Viewer — Read only</option>
-                    <option value="editor">Editor — Read, add &amp; edit</option>
                     <option value="admin">Admin — Full access incl. delete &amp; users</option>
                   </select>
                 </div>

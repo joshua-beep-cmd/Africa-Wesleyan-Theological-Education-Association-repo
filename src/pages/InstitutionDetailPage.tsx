@@ -2,15 +2,19 @@ import { useEffect, useMemo, useState, type ChangeEvent, type SyntheticEvent } f
 import { supabase } from '../lib/supabase'
 import {
   ALLOWED_PHOTO_TYPES,
+  DELIVERY_MODE_LABELS,
   EMPLOYMENT_TYPE_LABELS,
   LEADER_ROLE_LABELS,
   createSignedLogoMap,
   createSignedPhotoMap,
+  getGoverningBodies,
   getInitials,
+  getQualifications,
   isMissingLogoColumnError,
   isMissingPhotoColumnError,
   unwrapOne,
   validatePhotoFile,
+  type DeliveryMode,
   type EmploymentType,
   type Institution,
   type InstitutionAnnualStat,
@@ -34,9 +38,14 @@ import {
   CameraIcon,
   CloseIcon,
   GraduationCapIcon,
+  PlusIcon,
   ShieldUserIcon,
   UsersIcon,
 } from '../components/Icons'
+
+// Optional: set to your exact primary key column name once confirmed (e.g. 'sustainability_program_id' or 'id').
+// Leave empty to auto-detect common PK column names or fall back to (institution_id, name) on delete.
+const SUSTAINABILITY_PK = ''
 
 type ProgrammeItem = {
   programme_id: string
@@ -45,6 +54,7 @@ type ProgrammeItem = {
   duration_months: number | null
   tuition_fee: number | null
   currency_code: string | null
+  delivery_modes?: DeliveryMode[]
 }
 
 type LeaderItem = {
@@ -69,18 +79,33 @@ type AccreditationItem = {
 }
 
 type SustainabilityItem = {
+  [key: string]: unknown
   name: string
-  description: string | null
 }
 
 type FormState = {
   name: string
   country: string
   state: string
-  governing_body: string
+  governing_bodies: string[]
   official_phone: string
   email: string
   po_box: string
+}
+
+function getSustainabilityPk(
+  item: SustainabilityItem
+): { column: string; value: string | number } | null {
+  const candidates = SUSTAINABILITY_PK
+    ? [SUSTAINABILITY_PK]
+    : ['sustainability_program_id', 'program_id', 'id']
+  for (const col of candidates) {
+    const val = item[col]
+    if (typeof val === 'string' || typeof val === 'number') {
+      return { column: col, value: val }
+    }
+  }
+  return null
 }
 
 function isMissingRelationError(message: string | undefined): boolean {
@@ -131,7 +156,7 @@ async function fetchInstitutionDetail(institutionId: string): Promise<DetailPayl
   const instWithLogo = await supabase
     .from('institutions')
     .select(
-      'institution_id, name, country, state, governing_body, official_phone, email, po_box, logo_path'
+      'institution_id, name, country, state, governing_body, governing_bodies, official_phone, email, po_box, logo_path'
     )
     .eq('institution_id', institutionId)
     .maybeSingle()
@@ -140,7 +165,9 @@ async function fetchInstitutionDetail(institutionId: string): Promise<DetailPayl
     logoColumnMissing = true
     const fallback = await supabase
       .from('institutions')
-      .select('institution_id, name, country, state, governing_body, official_phone, email, po_box')
+      .select(
+        'institution_id, name, country, state, governing_body, governing_bodies, official_phone, email, po_box'
+      )
       .eq('institution_id', institutionId)
       .maybeSingle()
     institution = (fallback.data as Institution | null) ?? null
@@ -161,14 +188,16 @@ async function fetchInstitutionDetail(institutionId: string): Promise<DetailPayl
   // Parallel fetches for all related records
   const progPromise = supabase
     .from('programmes')
-    .select('programme_id, name, qualification, duration_months, tuition_fee, currency_code')
+    .select(
+      'programme_id, name, qualification, duration_months, tuition_fee, currency_code, delivery_modes'
+    )
     .eq('institution_id', institutionId)
     .order('name', { ascending: true })
 
   const leaderPromise = supabase
     .from('institution_leaders')
     .select(
-      'leader_id, person_id, role, persons(person_id, full_name, highest_qualification, email, phone, photo_path)'
+      'leader_id, person_id, role, persons(person_id, full_name, highest_qualification, qualifications, email, phone, photo_path)'
     )
     .eq('institution_id', institutionId)
     .order('created_at', { ascending: false })
@@ -176,7 +205,7 @@ async function fetchInstitutionDetail(institutionId: string): Promise<DetailPayl
   const teacherPromise = supabase
     .from('teachers')
     .select(
-      'teacher_id, person_id, employment_type, persons(person_id, full_name, highest_qualification, email, phone, photo_path)'
+      'teacher_id, person_id, employment_type, persons(person_id, full_name, highest_qualification, qualifications, email, phone, photo_path)'
     )
     .eq('institution_id', institutionId)
     .order('created_at', { ascending: false })
@@ -189,7 +218,7 @@ async function fetchInstitutionDetail(institutionId: string): Promise<DetailPayl
 
   const sustPromise = supabase
     .from('sustainability_programs')
-    .select('name, description')
+    .select(SUSTAINABILITY_PK ? `${SUSTAINABILITY_PK}, name` : '*')
     .eq('institution_id', institutionId)
     .order('name', { ascending: true })
 
@@ -215,7 +244,9 @@ async function fetchInstitutionDetail(institutionId: string): Promise<DetailPayl
   if (leaderWithPhoto.error && isMissingPhotoColumnError(leaderWithPhoto.error.message)) {
     const fallback = await supabase
       .from('institution_leaders')
-      .select('leader_id, person_id, role, persons(person_id, full_name, highest_qualification, email, phone)')
+      .select(
+        'leader_id, person_id, role, persons(person_id, full_name, highest_qualification, qualifications, email, phone)'
+      )
       .eq('institution_id', institutionId)
       .order('created_at', { ascending: false })
     leaders = (fallback.data as LeaderItem[]) ?? []
@@ -228,7 +259,7 @@ async function fetchInstitutionDetail(institutionId: string): Promise<DetailPayl
     const fallback = await supabase
       .from('teachers')
       .select(
-        'teacher_id, person_id, employment_type, persons(person_id, full_name, highest_qualification, email, phone)'
+        'teacher_id, person_id, employment_type, persons(person_id, full_name, highest_qualification, qualifications, email, phone)'
       )
       .eq('institution_id', institutionId)
       .order('created_at', { ascending: false })
@@ -239,7 +270,9 @@ async function fetchInstitutionDetail(institutionId: string): Promise<DetailPayl
 
   const programmes = (progRes.data as ProgrammeItem[]) ?? []
   const accreditations = (accRes.data as AccreditationItem[]) ?? []
-  const sustainability = sustRes.error ? [] : ((sustRes.data as SustainabilityItem[]) ?? [])
+  const sustainability = sustRes.error
+    ? []
+    : ((sustRes.data as unknown as SustainabilityItem[]) ?? [])
 
   const statsTableMissing = Boolean(statsRes.error && isMissingRelationError(statsRes.error.message))
   const annualStats = statsRes.error ? [] : ((statsRes.data as InstitutionAnnualStat[]) ?? [])
@@ -348,15 +381,21 @@ export default function InstitutionDetailPage({
     name: '',
     country: '',
     state: '',
-    governing_body: '',
+    governing_bodies: [],
     official_phone: '',
     email: '',
     po_box: '',
   })
+  const [governingBodyDraft, setGoverningBodyDraft] = useState('')
   const [logoFile, setLogoFile] = useState<File | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [removeExistingLogo, setRemoveExistingLogo] = useState(false)
   const [saving, setSaving] = useState(false)
+
+  // Sustainability inline Add/Delete state
+  const [newSustName, setNewSustName] = useState('')
+  const [savingSust, setSavingSust] = useState(false)
+  const [sustError, setSustError] = useState<string | null>(null)
 
   const selectedCountry = findCountryByName(form.country)
   const activeDialCode = selectedCountry?.dialCode ?? ''
@@ -389,6 +428,19 @@ export default function InstitutionDetailPage({
     setLoading(false)
   }
 
+  async function reloadSustainability() {
+    const { data, error: sustErr } = await supabase
+      .from('sustainability_programs')
+      .select(SUSTAINABILITY_PK ? `${SUSTAINABILITY_PK}, name` : '*')
+      .eq('institution_id', institutionId)
+      .order('name', { ascending: true })
+    if (sustErr) {
+      setSustError(sustErr.message)
+      return
+    }
+    setSustainability((data as unknown as SustainabilityItem[]) ?? [])
+  }
+
   useEffect(() => {
     let active = true
     async function init() {
@@ -414,6 +466,7 @@ export default function InstitutionDetailPage({
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         setEditOpen(false)
+        setGoverningBodyDraft('')
         setLogoFile(null)
         setPreviewUrl(null)
         setRemoveExistingLogo(false)
@@ -436,6 +489,25 @@ export default function InstitutionDetailPage({
     return directUrl ?? photoUrls[path] ?? null
   }
 
+  function addGoverningBody() {
+    const trimmed = governingBodyDraft.trim()
+    if (!trimmed) return
+    setForm((prev) => {
+      if (prev.governing_bodies.some((b) => b.toLowerCase() === trimmed.toLowerCase())) {
+        return prev
+      }
+      return { ...prev, governing_bodies: [...prev.governing_bodies, trimmed] }
+    })
+    setGoverningBodyDraft('')
+  }
+
+  function removeGoverningBody(name: string) {
+    setForm((prev) => ({
+      ...prev,
+      governing_bodies: prev.governing_bodies.filter((b) => b !== name),
+    }))
+  }
+
   function openEditModal() {
     if (!institution) return
     const matchedCountry = findCountryByName(institution.country)
@@ -444,11 +516,12 @@ export default function InstitutionDetailPage({
       name: institution.name,
       country: normalizedCountry,
       state: institution.state ?? '',
-      governing_body: institution.governing_body ?? '',
+      governing_bodies: getGoverningBodies(institution),
       official_phone: stripDialCodeForEdit(institution.official_phone, normalizedCountry),
       email: institution.email ?? '',
       po_box: institution.po_box ?? '',
     })
+    setGoverningBodyDraft('')
     setLogoFile(null)
     setPreviewUrl(null)
     setRemoveExistingLogo(false)
@@ -458,6 +531,7 @@ export default function InstitutionDetailPage({
 
   function closeEditModal() {
     setEditOpen(false)
+    setGoverningBodyDraft('')
     setLogoFile(null)
     setPreviewUrl(null)
     setRemoveExistingLogo(false)
@@ -490,13 +564,20 @@ export default function InstitutionDetailPage({
     setSaving(true)
     setError(null)
 
+    const draft = governingBodyDraft.trim()
+    const finalBodies =
+      draft && !form.governing_bodies.some((b) => b.toLowerCase() === draft.toLowerCase())
+        ? [...form.governing_bodies, draft]
+        : form.governing_bodies
+
     const { error: updErr } = await supabase
       .from('institutions')
       .update({
         name: form.name.trim(),
         country: form.country.trim(),
         state: form.state.trim() || null,
-        governing_body: form.governing_body.trim() || null,
+        governing_bodies: finalBodies,
+        governing_body: finalBodies[0] ?? null, // keep legacy column in sync temporarily
         official_phone: formatInternationalPhone(
           getDialCodeForCountry(form.country),
           form.official_phone
@@ -560,6 +641,57 @@ export default function InstitutionDetailPage({
     if (logoWarning) setError(logoWarning)
   }
 
+  async function handleAddSustainability(e: SyntheticEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (!institution) return
+    const trimmed = newSustName.trim()
+    if (!trimmed) {
+      setSustError('Enter a sustainability program name.')
+      return
+    }
+
+    setSavingSust(true)
+    setSustError(null)
+
+    const { error: insErr } = await supabase.from('sustainability_programs').insert({
+      institution_id: institution.institution_id,
+      name: trimmed,
+    })
+
+    if (insErr) {
+      setSustError(insErr.message)
+      setSavingSust(false)
+      return
+    }
+
+    setNewSustName('')
+    setSavingSust(false)
+    await reloadSustainability()
+  }
+
+  async function handleDeleteSustainability(item: SustainabilityItem) {
+    if (!institution) return
+    if (!window.confirm(`Remove "${item.name}" from sustainability programs?`)) return
+
+    setSustError(null)
+    const pk = getSustainabilityPk(item)
+
+    const { error: delErr } = pk
+      ? await supabase.from('sustainability_programs').delete().eq(pk.column, pk.value)
+      : await supabase
+          .from('sustainability_programs')
+          .delete()
+          .eq('institution_id', institution.institution_id)
+          .eq('name', item.name)
+
+    if (delErr) {
+      setSustError(delErr.message)
+      return
+    }
+
+    await reloadSustainability()
+  }
+
   if (loading) {
     return (
       <div className="space-y-4">
@@ -588,6 +720,7 @@ export default function InstitutionDetailPage({
 
   const heroLogoSrc = getImageSrc(institution.logo_path, logoUrl)
   const modalLogoSrc = removeExistingLogo ? null : previewUrl ?? heroLogoSrc
+  const governingBodies = getGoverningBodies(institution)
 
   return (
     <div className="space-y-6">
@@ -665,9 +798,28 @@ export default function InstitutionDetailPage({
               style={{ color: 'var(--text-secondary)' }}
             >
               <div>
-                <dt style={{ color: 'var(--text-muted)' }}>Governing Body</dt>
-                <dd className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                  {institution.governing_body ?? '—'}
+                <dt style={{ color: 'var(--text-muted)' }}>Governing Bodies</dt>
+                <dd className="mt-0.5">
+                  {governingBodies.length > 0 ? (
+                    <div className="flex flex-wrap gap-1">
+                      {governingBodies.map((body, idx) => (
+                        <span
+                          key={`${body}-${idx}`}
+                          className="inline-block rounded-full px-2 py-0.5 text-[11px] font-medium"
+                          style={{
+                            backgroundColor: 'var(--badge-bg)',
+                            color: 'var(--badge-text)',
+                          }}
+                        >
+                          {body}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                      —
+                    </span>
+                  )}
                 </dd>
               </div>
               <div>
@@ -798,6 +950,7 @@ export default function InstitutionDetailPage({
                 <tr>
                   <th className="rounded-l-xl px-4 py-2.5 font-semibold">Programme</th>
                   <th className="px-4 py-2.5 font-semibold">Courses</th>
+                  <th className="px-4 py-2.5 font-semibold">Delivery</th>
                   <th className="px-4 py-2.5 font-semibold">Duration</th>
                   <th className="rounded-r-xl px-4 py-2.5 text-right font-semibold">Tuition</th>
                 </tr>
@@ -805,6 +958,7 @@ export default function InstitutionDetailPage({
               <tbody>
                 {programmes.map((prog) => {
                   const count = courseCounts[prog.programme_id] ?? 0
+                  const modes = prog.delivery_modes ?? []
                   return (
                     <tr
                       key={prog.programme_id}
@@ -834,6 +988,28 @@ export default function InstitutionDetailPage({
                         >
                           {count} {count === 1 ? 'course' : 'courses'}
                         </span>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        {modes.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {modes.map((mode) => (
+                              <span
+                                key={mode}
+                                className="inline-block rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap"
+                                style={{
+                                  backgroundColor: 'var(--badge-bg)',
+                                  color: 'var(--badge-text)',
+                                }}
+                              >
+                                {DELIVERY_MODE_LABELS[mode] ?? mode}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                            —
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
                         {prog.duration_months ? `${prog.duration_months} months` : '—'}
@@ -871,6 +1047,7 @@ export default function InstitutionDetailPage({
               const person = unwrapOne(leader.persons)
               const displayName = person?.full_name ?? 'Unnamed Leader'
               const src = getImageSrc(person?.photo_path)
+              const quals = getQualifications(person)
               return (
                 <div
                   key={leader.leader_id}
@@ -917,13 +1094,25 @@ export default function InstitutionDetailPage({
                     >
                       {displayName}
                     </p>
-                    {person?.highest_qualification && (
-                      <p className="truncate text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                        {person.highest_qualification}
-                      </p>
+                    {quals.length > 0 && (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {quals.map((qual, idx) => (
+                          <span
+                            key={`${qual}-${idx}`}
+                            className="inline-block rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                            style={{
+                              backgroundColor: 'var(--bg-card)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-secondary)',
+                            }}
+                          >
+                            {qual}
+                          </span>
+                        ))}
+                      </div>
                     )}
                     {(person?.email || person?.phone) && (
-                      <p className="mt-0.5 truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      <p className="mt-1 truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
                         {person.email ?? person.phone}
                       </p>
                     )}
@@ -964,6 +1153,7 @@ export default function InstitutionDetailPage({
                   const person = unwrapOne(t.persons)
                   const name = person?.full_name ?? 'Unnamed Teacher'
                   const src = getImageSrc(person?.photo_path)
+                  const quals = getQualifications(person)
                   const assigned = teacherProgrammes[t.teacher_id] ?? []
                   return (
                     <tr
@@ -1000,10 +1190,21 @@ export default function InstitutionDetailPage({
                             <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
                               {name}
                             </p>
-                            {person?.highest_qualification && (
-                              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                                {person.highest_qualification}
-                              </p>
+                            {quals.length > 0 && (
+                              <div className="mt-1 flex flex-wrap gap-1">
+                                {quals.map((qual, idx) => (
+                                  <span
+                                    key={`${qual}-${idx}`}
+                                    className="inline-block rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                                    style={{
+                                      borderColor: 'var(--border-subtle)',
+                                      color: 'var(--text-secondary)',
+                                    }}
+                                  >
+                                    {qual}
+                                  </span>
+                                ))}
+                              </div>
                             )}
                           </div>
                         </div>
@@ -1225,32 +1426,62 @@ export default function InstitutionDetailPage({
           <h3 className="mb-3 text-base font-bold" style={{ color: 'var(--text-primary)' }}>
             Sustainability Programs ({sustainability.length})
           </h3>
+
+          {sustError && <div className="emis-alert-error mb-3">{sustError}</div>}
+
           {sustainability.length === 0 ? (
             <p className="py-4 text-sm" style={{ color: 'var(--text-muted)' }}>
               No sustainability programs recorded for this institution.
             </p>
           ) : (
-            <ul className="space-y-2.5">
-              {sustainability.map((item, idx) => (
-                <li
-                  key={`${item.name}-${idx}`}
-                  className="rounded-2xl border p-3.5"
-                  style={{
-                    backgroundColor: 'var(--bg-input)',
-                    borderColor: 'var(--border-subtle)',
-                  }}
-                >
-                  <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    {item.name}
-                  </p>
-                  {item.description && (
-                    <p className="mt-1 text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                      {item.description}
-                    </p>
-                  )}
-                </li>
-              ))}
+            <ul className="space-y-2">
+              {sustainability.map((item, idx) => {
+                const pk = getSustainabilityPk(item)
+                const itemKey = pk ? `${pk.column}-${String(pk.value)}` : `${item.name}-${idx}`
+                return (
+                  <li
+                    key={itemKey}
+                    className="flex items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5"
+                    style={{
+                      backgroundColor: 'var(--bg-input)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                  >
+                    <span className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      {item.name}
+                    </span>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSustainability(item)}
+                        className="emis-btn-danger shrink-0 py-1 text-xs"
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </li>
+                )
+              })}
             </ul>
+          )}
+
+          {canEdit && (
+            <form onSubmit={handleAddSustainability} className="mt-4 flex gap-2">
+              <input
+                value={newSustName}
+                onChange={(e) => setNewSustName(e.target.value)}
+                placeholder="Add sustainability program name..."
+                className="emis-input py-1.5 text-xs"
+              />
+              <button
+                type="submit"
+                disabled={savingSust || !newSustName.trim()}
+                className="emis-btn-primary shrink-0 py-1.5 text-xs disabled:opacity-50"
+              >
+                <PlusIcon className="h-3.5 w-3.5" />
+                {savingSust ? 'Adding...' : 'Add'}
+              </button>
+            </form>
           )}
         </div>
       </section>
@@ -1435,15 +1666,53 @@ export default function InstitutionDetailPage({
                     className="mb-1.5 block text-xs font-semibold"
                     style={{ color: 'var(--text-secondary)' }}
                   >
-                    Governing Body
+                    Governing Bodies
                   </label>
-                  <input
-                    value={form.governing_body}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, governing_body: e.target.value }))
-                    }
-                    className="emis-input"
-                  />
+                  <div className="flex gap-2">
+                    <input
+                      value={governingBodyDraft}
+                      onChange={(e) => setGoverningBodyDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          addGoverningBody()
+                        }
+                      }}
+                      placeholder="Type a governing body and press Enter or click Add"
+                      className="emis-input"
+                    />
+                    <button
+                      type="button"
+                      onClick={addGoverningBody}
+                      className="emis-btn-secondary shrink-0"
+                    >
+                      Add
+                    </button>
+                  </div>
+                  {form.governing_bodies.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {form.governing_bodies.map((body, idx) => (
+                        <span
+                          key={`${body}-${idx}`}
+                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium"
+                          style={{
+                            backgroundColor: 'var(--badge-bg)',
+                            color: 'var(--badge-text)',
+                          }}
+                        >
+                          {body}
+                          <button
+                            type="button"
+                            onClick={() => removeGoverningBody(body)}
+                            aria-label={`Remove ${body}`}
+                            className="cursor-pointer rounded-full p-0.5 opacity-70 transition hover:opacity-100"
+                          >
+                            <CloseIcon className="h-3 w-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div className="sm:col-span-2">
                   <label

@@ -8,16 +8,30 @@ export type NavSection =
   | 'accreditations'
   | 'teachers'
   | 'students'
+  | 'reports'
   | 'users'
 
-export type AppRole = 'admin' | 'editor' | 'viewer'
+export type AppRole = 'admin' | 'viewer'
 
 export const APP_ROLE_LABELS: Record<AppRole, string> = {
   admin: 'Admin',
-  editor: 'Editor',
   viewer: 'Viewer',
 }
+export type DeliveryMode = 'onsite' | 'online' | 'distance' | 'hybrid'
 
+export const DELIVERY_MODE_OPTIONS: DeliveryMode[] = [
+  'onsite',
+  'online',
+  'distance',
+  'hybrid',
+]
+
+export const DELIVERY_MODE_LABELS: Record<DeliveryMode, string> = {
+  onsite: 'Onsite',
+  online: 'Online',
+  distance: 'Distance',
+  hybrid: 'Hybrid',
+}
 export type ThemeMode = 'light' | 'dark'
 
 export type LeaderRole =
@@ -50,7 +64,8 @@ export type Institution = {
   name: string
   country: string
   state: string | null
-  governing_body: string | null
+  governing_body: string | null // keep temporarily until legacy column is dropped
+  governing_bodies?: string[]
   official_phone: string | null
   email: string | null
   po_box: string | null
@@ -73,6 +88,7 @@ export type PersonRow = {
   person_id: string
   full_name: string
   highest_qualification: string | null
+  qualifications?: string[] | null
   email: string | null
   phone: string | null
   photo_path?: string | null
@@ -136,6 +152,16 @@ export function validatePhotoFile(file: File): string | null {
   return null
 }
 
+export function getGoverningBodies(
+  inst: Pick<Institution, 'governing_body' | 'governing_bodies'>
+): string[] {
+  if (inst.governing_bodies && inst.governing_bodies.length > 0) {
+    return inst.governing_bodies
+  }
+  const legacy = inst.governing_body?.trim()
+  return legacy ? [legacy] : []
+}
+
 async function createSignedStorageMap(
   bucket: string,
   paths: Array<string | null | undefined>
@@ -180,4 +206,15 @@ export function isMissingPhotoColumnError(message: string | undefined): boolean 
 export function isMissingLogoColumnError(message: string | undefined): boolean {
   if (!message) return false
   return message.includes('logo_path') && message.toLowerCase().includes('does not exist')
+}
+
+export function getQualifications(
+  person: Pick<PersonRow, 'qualifications' | 'highest_qualification'> | null | undefined
+): string[] {
+  if (!person) return []
+  if (Array.isArray(person.qualifications) && person.qualifications.length > 0) {
+    return person.qualifications.map((q) => q.trim()).filter(Boolean)
+  }
+  const legacy = person.highest_qualification?.trim()
+  return legacy ? [legacy] : []
 }

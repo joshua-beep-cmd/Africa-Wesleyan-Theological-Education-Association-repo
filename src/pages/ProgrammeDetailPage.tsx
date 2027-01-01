@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type SyntheticEvent } from 'react'
 import { supabase } from '../lib/supabase'
 import {
+  DELIVERY_MODE_LABELS,
+  DELIVERY_MODE_OPTIONS,
   EMPLOYMENT_TYPE_LABELS,
   createSignedLogoMap,
   createSignedPhotoMap,
@@ -9,6 +11,7 @@ import {
   isMissingPhotoColumnError,
   unwrapOne,
   type CourseRow,
+  type DeliveryMode,
   type EmploymentType,
   type Institution,
   type PersonRow,
@@ -33,6 +36,7 @@ type ProgrammeInfo = {
   tuition_fee: number | null
   currency_code: string | null
   last_revised_on?: string | null
+  delivery_modes?: DeliveryMode[]
 }
 
 type InstitutionSummary = Pick<
@@ -79,6 +83,7 @@ type ProgrammeFormState = {
   tuition_fee: string
   currency_code: string
   last_revised_on: string
+  delivery_modes: DeliveryMode[]
 }
 
 function isMissingRelationError(message: string | undefined): boolean {
@@ -154,7 +159,7 @@ async function fetchProgrammeDetail(programmeId: string): Promise<DetailPayload>
   const progWithRev = await supabase
     .from('programmes')
     .select(
-      'programme_id, institution_id, name, qualification, duration_months, tuition_fee, currency_code, last_revised_on'
+      'programme_id, institution_id, name, qualification, duration_months, tuition_fee, currency_code, last_revised_on, delivery_modes'
     )
     .eq('programme_id', programmeId)
     .maybeSingle()
@@ -164,7 +169,7 @@ async function fetchProgrammeDetail(programmeId: string): Promise<DetailPayload>
     const fallback = await supabase
       .from('programmes')
       .select(
-        'programme_id, institution_id, name, qualification, duration_months, tuition_fee, currency_code'
+        'programme_id, institution_id, name, qualification, duration_months, tuition_fee, currency_code, delivery_modes'
       )
       .eq('programme_id', programmeId)
       .maybeSingle()
@@ -338,6 +343,7 @@ export default function ProgrammeDetailPage({
     tuition_fee: '',
     currency_code: '',
     last_revised_on: '',
+    delivery_modes: [],
   })
   const [savingProg, setSavingProg] = useState(false)
 
@@ -494,6 +500,15 @@ export default function ProgrammeDetailPage({
     return num
   }
 
+  function toggleDeliveryMode(mode: DeliveryMode) {
+    setProgForm((prev) => ({
+      ...prev,
+      delivery_modes: prev.delivery_modes.includes(mode)
+        ? prev.delivery_modes.filter((m) => m !== mode)
+        : [...prev.delivery_modes, mode],
+    }))
+  }
+
   function openEditProgrammeModal() {
     if (!programme) return
     setProgForm({
@@ -503,6 +518,7 @@ export default function ProgrammeDetailPage({
       tuition_fee: programme.tuition_fee !== null ? String(programme.tuition_fee) : '',
       currency_code: programme.currency_code ?? '',
       last_revised_on: programme.last_revised_on ?? '',
+      delivery_modes: programme.delivery_modes ?? [],
     })
     setError(null)
     setEditProgOpen(true)
@@ -562,6 +578,7 @@ export default function ProgrammeDetailPage({
       duration_months: number | null
       tuition_fee: number | null
       currency_code: string | null
+      delivery_modes: DeliveryMode[]
       last_revised_on?: string | null
     } = {
       name: progForm.name.trim(),
@@ -569,6 +586,7 @@ export default function ProgrammeDetailPage({
       duration_months: durationMonths,
       tuition_fee: tuitionFee,
       currency_code: currencyCode,
+      delivery_modes: progForm.delivery_modes,
     }
 
     if (!lastRevisedColumnMissing) {
@@ -939,12 +957,15 @@ export default function ProgrammeDetailPage({
             </h2>
 
             <dl
-              className="grid gap-x-6 gap-y-2 pt-1 text-xs sm:grid-cols-2 lg:grid-cols-4"
+              className="grid gap-x-6 gap-y-2 pt-1 text-xs sm:grid-cols-2 lg:grid-cols-5"
               style={{ color: 'var(--text-secondary)' }}
             >
               <div>
                 <dt style={{ color: 'var(--text-muted)' }}>Location</dt>
-                <dd className="inline-flex items-center gap-1 font-medium" style={{ color: 'var(--text-primary)' }}>
+                <dd
+                  className="inline-flex items-center gap-1 font-medium"
+                  style={{ color: 'var(--text-primary)' }}
+                >
                   <BuildingIcon className="h-3.5 w-3.5" />
                   {institution
                     ? `${institution.country}${institution.state ? `, ${institution.state}` : ''}`
@@ -969,6 +990,29 @@ export default function ProgrammeDetailPage({
                 <dt style={{ color: 'var(--text-muted)' }}>Last Revised</dt>
                 <dd className="font-medium" style={{ color: 'var(--text-primary)' }}>
                   {revisedLabel ?? '—'}
+                </dd>
+              </div>
+              <div>
+                <dt style={{ color: 'var(--text-muted)' }}>Delivery Modes</dt>
+                <dd className="mt-0.5 flex flex-wrap gap-1">
+                  {(programme.delivery_modes ?? []).length === 0 ? (
+                    <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                      —
+                    </span>
+                  ) : (
+                    (programme.delivery_modes ?? []).map((mode) => (
+                      <span
+                        key={mode}
+                        className="inline-block rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap"
+                        style={{
+                          backgroundColor: 'var(--badge-bg)',
+                          color: 'var(--badge-text)',
+                        }}
+                      >
+                        {DELIVERY_MODE_LABELS[mode] ?? mode}
+                      </span>
+                    ))
+                  )}
                 </dd>
               </div>
             </dl>
@@ -1088,7 +1132,10 @@ export default function ProgrammeDetailPage({
                   className="flex items-center justify-between px-4 py-2.5"
                   style={{ backgroundColor: 'var(--bg-table-head)' }}
                 >
-                  <span className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-primary)' }}>
+                  <span
+                    className="text-xs font-bold uppercase tracking-wider"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
                     Semester {sem}
                   </span>
                   <span
@@ -1195,7 +1242,10 @@ export default function ProgrammeDetailPage({
                   }}
                 >
                   <div>
-                    <span className="mr-2 font-mono font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    <span
+                      className="mr-2 font-mono font-semibold"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
                       {course.code}
                     </span>
                     <span style={{ color: 'var(--text-secondary)' }}>{course.name}</span>
@@ -1392,6 +1442,40 @@ export default function ProgrammeDetailPage({
                     }
                     className="emis-input"
                   />
+                </div>
+                <div className="sm:col-span-2">
+                  <label
+                    className="mb-1.5 block text-xs font-semibold"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    Delivery Modes
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {DELIVERY_MODE_OPTIONS.map((mode) => {
+                      const selected = progForm.delivery_modes.includes(mode)
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => toggleDeliveryMode(mode)}
+                          aria-pressed={selected}
+                          className="cursor-pointer rounded-full px-3 py-1 text-xs font-semibold transition"
+                          style={{
+                            backgroundColor: selected ? 'var(--accent)' : 'var(--bg-input)',
+                            color: selected ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                            border: selected
+                              ? '1px solid var(--accent)'
+                              : '1px solid var(--border-subtle)',
+                          }}
+                        >
+                          {DELIVERY_MODE_LABELS[mode]}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    Optional — select all modes offered for this programme.
+                  </p>
                 </div>
                 <div>
                   <label

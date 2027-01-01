@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase'
 import {
   ALLOWED_PHOTO_TYPES,
   createSignedLogoMap,
+  getGoverningBodies,
   getInitials,
   isMissingLogoColumnError,
   validatePhotoFile,
@@ -22,7 +23,7 @@ type FormState = {
   name: string
   country: string
   state: string
-  governing_body: string
+  governing_bodies: string[]
   official_phone: string
   email: string
   po_box: string
@@ -32,7 +33,7 @@ const emptyForm: FormState = {
   name: '',
   country: '',
   state: '',
-  governing_body: '',
+  governing_bodies: [],
   official_phone: '',
   email: '',
   po_box: '',
@@ -50,7 +51,7 @@ async function fetchAllInstitutions(): Promise<{
   const withLogo = await supabase
     .from('institutions')
     .select(
-      'institution_id, name, country, state, governing_body, official_phone, email, po_box, logo_path'
+      'institution_id, name, country, state, governing_body, governing_bodies, official_phone, email, po_box, logo_path'
     )
     .order('name', { ascending: true })
 
@@ -58,7 +59,9 @@ async function fetchAllInstitutions(): Promise<{
     logoColumnMissing = true
     const fallback = await supabase
       .from('institutions')
-      .select('institution_id, name, country, state, governing_body, official_phone, email, po_box')
+      .select(
+        'institution_id, name, country, state, governing_body, governing_bodies, official_phone, email, po_box'
+      )
       .order('name', { ascending: true })
     rows = (fallback.data as Institution[]) ?? []
     errorMessage = fallback.error?.message ?? null
@@ -93,6 +96,7 @@ export default function InstitutionsPage({
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Institution | null>(null)
   const [form, setForm] = useState<FormState>(emptyForm)
+  const [governingBodyDraft, setGoverningBodyDraft] = useState('')
 
   const [logoFile, setLogoFile] = useState<File | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
@@ -170,6 +174,7 @@ export default function InstitutionsPage({
         setModalOpen(false)
         setEditing(null)
         setForm(emptyForm)
+        setGoverningBodyDraft('')
         setLogoFile(null)
         setPreviewUrl(null)
         setRemoveExistingLogo(false)
@@ -193,7 +198,7 @@ export default function InstitutionsPage({
         i.name.toLowerCase().includes(q) ||
         i.country.toLowerCase().includes(q) ||
         (i.state ?? '').toLowerCase().includes(q) ||
-        (i.governing_body ?? '').toLowerCase().includes(q) ||
+        getGoverningBodies(i).some((b) => b.toLowerCase().includes(q)) ||
         (i.email ?? '').toLowerCase().includes(q)
       )
     })
@@ -204,8 +209,27 @@ export default function InstitutionsPage({
     return logoUrls[logoPath] ?? null
   }
 
-  function handleChange(field: keyof FormState, value: string) {
+  function handleChange(field: keyof Omit<FormState, 'governing_bodies'>, value: string) {
     setForm((prev) => ({ ...prev, [field]: value }))
+  }
+
+  function addGoverningBody() {
+    const trimmed = governingBodyDraft.trim()
+    if (!trimmed) return
+    setForm((prev) => {
+      if (prev.governing_bodies.some((b) => b.toLowerCase() === trimmed.toLowerCase())) {
+        return prev
+      }
+      return { ...prev, governing_bodies: [...prev.governing_bodies, trimmed] }
+    })
+    setGoverningBodyDraft('')
+  }
+
+  function removeGoverningBody(name: string) {
+    setForm((prev) => ({
+      ...prev,
+      governing_bodies: prev.governing_bodies.filter((b) => b !== name),
+    }))
   }
 
   function handleSelectLogo(e: ChangeEvent<HTMLInputElement>) {
@@ -227,6 +251,7 @@ export default function InstitutionsPage({
   function openNewModal() {
     setEditing(null)
     setForm(emptyForm)
+    setGoverningBodyDraft('')
     setLogoFile(null)
     setPreviewUrl(null)
     setRemoveExistingLogo(false)
@@ -242,11 +267,12 @@ export default function InstitutionsPage({
       name: inst.name,
       country: normalizedCountry,
       state: inst.state ?? '',
-      governing_body: inst.governing_body ?? '',
+      governing_bodies: getGoverningBodies(inst),
       official_phone: stripDialCodeForEdit(inst.official_phone, normalizedCountry),
       email: inst.email ?? '',
       po_box: inst.po_box ?? '',
     })
+    setGoverningBodyDraft('')
     setLogoFile(null)
     setPreviewUrl(null)
     setRemoveExistingLogo(false)
@@ -258,6 +284,7 @@ export default function InstitutionsPage({
     setModalOpen(false)
     setEditing(null)
     setForm(emptyForm)
+    setGoverningBodyDraft('')
     setLogoFile(null)
     setPreviewUrl(null)
     setRemoveExistingLogo(false)
@@ -273,11 +300,18 @@ export default function InstitutionsPage({
     setSaving(true)
     setError(null)
 
+    const draft = governingBodyDraft.trim()
+    const finalBodies =
+      draft && !form.governing_bodies.some((b) => b.toLowerCase() === draft.toLowerCase())
+        ? [...form.governing_bodies, draft]
+        : form.governing_bodies
+
     const payload = {
       name: form.name.trim(),
       country: form.country.trim(),
       state: form.state.trim() || null,
-      governing_body: form.governing_body.trim() || null,
+      governing_bodies: finalBodies,
+      governing_body: finalBodies[0] ?? null, // keep legacy column in sync temporarily
       official_phone: formatInternationalPhone(
         getDialCodeForCountry(form.country),
         form.official_phone
@@ -479,7 +513,7 @@ export default function InstitutionsPage({
                 <tr>
                   <th className="rounded-l-xl px-4 py-2.5 font-semibold">Institution</th>
                   <th className="px-4 py-2.5 font-semibold">Location</th>
-                  <th className="px-4 py-2.5 font-semibold">Governing Body</th>
+                  <th className="px-4 py-2.5 font-semibold">Governing Bodies</th>
                   <th className="px-4 py-2.5 font-semibold">Contact</th>
                   {(canEdit || canDelete) && (
                     <th className="rounded-r-xl px-4 py-2.5 text-right font-semibold">Actions</th>
@@ -489,6 +523,7 @@ export default function InstitutionsPage({
               <tbody>
                 {filtered.map((inst) => {
                   const logoSrc = getLogoUrl(inst.logo_path)
+                  const bodies = getGoverningBodies(inst)
                   return (
                     <tr
                       key={inst.institution_id}
@@ -563,7 +598,24 @@ export default function InstitutionsPage({
                         )}
                       </td>
                       <td className="px-4 py-3.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                        {inst.governing_body ?? '—'}
+                        {bodies.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {bodies.map((body, idx) => (
+                              <span
+                                key={`${body}-${idx}`}
+                                className="inline-block rounded-full px-2 py-0.5 text-[11px] font-medium"
+                                style={{
+                                  backgroundColor: 'var(--badge-bg)',
+                                  color: 'var(--badge-text)',
+                                }}
+                              >
+                                {body}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          '—'
+                        )}
                       </td>
                       <td className="px-4 py-3.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
                         <p>{inst.email ?? '—'}</p>
@@ -783,13 +835,53 @@ export default function InstitutionsPage({
                     className="mb-1.5 block text-xs font-semibold"
                     style={{ color: 'var(--text-secondary)' }}
                   >
-                    Governing Body
+                    Governing Bodies
                   </label>
-                  <input
-                    value={form.governing_body}
-                    onChange={(e) => handleChange('governing_body', e.target.value)}
-                    className="emis-input"
-                  />
+                  <div className="flex gap-2">
+                    <input
+                      value={governingBodyDraft}
+                      onChange={(e) => setGoverningBodyDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          addGoverningBody()
+                        }
+                      }}
+                      placeholder="Type a governing body and press Enter or click Add"
+                      className="emis-input"
+                    />
+                    <button
+                      type="button"
+                      onClick={addGoverningBody}
+                      className="emis-btn-secondary shrink-0"
+                    >
+                      Add
+                    </button>
+                  </div>
+                  {form.governing_bodies.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {form.governing_bodies.map((body, idx) => (
+                        <span
+                          key={`${body}-${idx}`}
+                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium"
+                          style={{
+                            backgroundColor: 'var(--badge-bg)',
+                            color: 'var(--badge-text)',
+                          }}
+                        >
+                          {body}
+                          <button
+                            type="button"
+                            onClick={() => removeGoverningBody(body)}
+                            aria-label={`Remove ${body}`}
+                            className="cursor-pointer rounded-full p-0.5 opacity-70 transition hover:opacity-100"
+                          >
+                            <CloseIcon className="h-3 w-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div className="sm:col-span-2">
                   <label
